@@ -7,10 +7,23 @@ the **question ids** themselves (`<input id="q-diamond-price-mean">` and so on),
 
 ## 0. Two live origins, and what "HF" means here
 
-| Origin | Role |
-|---|---|
-| Render `https://tds-roe-solver-api-t12026.onrender.com` | primary; live with `/t3ga7` since commit `45f4d1a` |
-| Hugging Face Space `https://23f1000805-tds-roe-solver-api-t12026.hf.space` | mirror of the same hub, used as a fallback when Render is asleep or down. It only serves `/t3ga7` after the Space repo is updated with the same commit (a separate push to the Space's git remote, which needs your HF write token: do it yourself, never paste the token into the solver) |
+| Origin | Status (checked 20 Dec 2026) | Role |
+|---|---|---|
+| Render `https://tds-roe-solver-api-t12026.onrender.com` | **live**, `/t3ga7/health` 200, CORS `*` | primary. Redeploys from GitHub `main` (`f1f6596`) |
+| Hugging Face Space `https://23f1000805-tds-roe-solver-api-t12026.hf.space` | **live**, `/t3ga7/health` 200 and `/t3ga5/health` 200 after the sync `affa9a2` | fallback. CORS echoes the caller's origin, which browsers accept |
+
+Both hosts run the same code and answer identically, so the solver may use either; `pickOrigin()` below races them and uses
+the first healthy one. Render and the Space each sleep when idle (about 30-60 s and 20-40 s to wake).
+
+### Keeping the two origins in step (when you change the hub)
+
+1. Commit in a clean clone of `GyaanFlow/tds-roe-solver-api-t12026` and push to GitHub (Render redeploys).
+2. Sync the Space repo `https://huggingface.co/spaces/23f1000805/tds-roe-solver-api-t12026` to the same tree and commit it as
+   `... (sync <github sha>)`. Push over HTTPS with **Basic** auth (`username:HF_TOKEN`); a Bearer header works for cloning but
+   the push is rejected. Read the token from the `HF_TOKEN` environment variable (`.env.example` lists it). Never put it in
+   a URL, a file in the repo, `render.yaml` or this solver.
+3. The Space rebuilds its Docker image in a few minutes; `GET /t3ga7/health` returning 200 means it is ready. Check both
+   origins before telling students it is live.
 
 Hugging Face is also needed **by two questions as the place you deploy to**:
 

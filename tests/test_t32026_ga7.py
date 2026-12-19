@@ -422,3 +422,17 @@ def test_q7hf_file_route():
         assert r.status_code == 200 and r.text.strip()
     assert "sdk: docker" in client.get("/a%40b.com/files/q7hf/README.md").text
     assert "meadow-2cle" not in client.get("/a%40b.com/files/q7hf/app.py").text  # word only in name/readme, never required in code
+
+
+def test_dashboard_lists_every_question_and_file_route():
+    html = client.get("/").text
+    for qid in solvers.QUESTIONS:
+        assert f"id:'{qid}'" in html, qid
+    for fq in ("q2", "q3", "q4", "q7", "q7hf"):
+        assert f"fq:'{fq}'" in html or f"fq2:'{fq}'" in html, fq
+    assert "answers/" in html and "files/" in html and "/health" in html
+
+
+def test_landing_page_links_t3ga7():
+    src = (ROOT / "hf_space" / "app.py").read_text(encoding="utf-8")
+    assert 'href="/t3ga7/"' in src and 'href="/t3ga7/docs"' in src

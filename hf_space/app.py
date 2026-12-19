@@ -388,6 +388,19 @@ def home() -> str:
       </div>
     </div>
 
+    <!-- T3-2026 GA7 -->
+    <div class="hub-card ga5">
+      <div>
+        <div class="hub-meta c-ga5">T3-2026 · Graded Assignment 7</div>
+        <div class="hub-title">GA7 Cloud Deploys &amp; Web Security Bench</div>
+        <div class="hub-desc">Computed answers for diamonds, Juice Shop flags, JWT triage, CVSS, git secret and MCP audit, plus ready-to-deploy Cloudflare Worker, Pages, Hugging Face Space and fixed notes-API files.</div>
+      </div>
+      <div class="btn-stack">
+        <a href="/t3ga7/" class="btn b-ga5">Open GA7 Dashboard</a>
+        <a href="/t3ga7/docs" class="btn btn-secondary">API Reference</a>
+      </div>
+    </div>
+
     <!-- GA8 -->
     <div class="hub-card ga5">
       <div>
