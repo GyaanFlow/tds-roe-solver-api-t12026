@@ -47,12 +47,12 @@ class MultiTenantASGIMiddleware:
             from urllib.parse import unquote
             raw_path = scope.get("path", "")
             path = unquote(raw_path)
-            match = re.match(r"^/(ga1|ga2|ga3|ga4|ga5|ga6|ga7|ga8|t3ga5)/([^/]+@[^/]+)(/.*)?$", path)
+            match = re.match(r"^/(ga1|ga2|ga3|ga4|ga5|ga6|ga7|ga8|t3ga5|t3ga7)/([^/]+@[^/]+)(/.*)?$", path)
             if match:
                 ga_version = match.group(1)
                 email = match.group(2).strip()
                 rest = match.group(3) or "/"
-                if ga_version == "t3ga5":
+                if ga_version in ("t3ga5", "t3ga7"):
                     # a base URL saved with a trailing slash makes graders call ".../{email}//query"
                     rest = re.sub(r"/{2,}", "/", rest)
 
@@ -70,7 +70,7 @@ class MultiTenantASGIMiddleware:
                     "stats", "verify", "hit", "count", "healthz", "work", "metrics", "logs", "stream.json", "docker.json", "s"
                 }
                 # t3ga5 has no tenant tokens: every segment after the email is a real route.
-                if ga_version != "t3ga5" and parts and (parts[0].startswith("sess_") or parts[0] not in known_prefixes):
+                if ga_version not in ("t3ga5", "t3ga7") and parts and (parts[0].startswith("sess_") or parts[0] not in known_prefixes):
                     possible_session_or_token = parts[0]
                     if ga_version == "ga1":
                         # GA1 has no session tokens.
@@ -101,7 +101,7 @@ class ConditionalCORSMiddleware(CORSMiddleware):
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             path = scope.get("path", "")
-            if path.startswith(("/ga1", "/ga2", "/ga3", "/ga4", "/ga5", "/ga6", "/ga7", "/ga8", "/t3ga5")):
+            if path.startswith(("/ga1", "/ga2", "/ga3", "/ga4", "/ga5", "/ga6", "/ga7", "/ga8", "/t3ga5", "/t3ga7")):
                 await self.app(scope, receive, send)
                 return
         await super().__call__(scope, receive, send)
@@ -521,3 +521,6 @@ app.mount("/ga1", ga1)
 t3ga5 = load_app("t3ga5_app", BASE / "T32026" / "GA5" / "app.py")
 app.mount("/t3ga5", t3ga5)
 
+# Mount the T3-2026 GA7 helper (computed answers + deployable Cloudflare / Hugging Face files).
+t3ga7 = load_app("t3ga7_app", BASE / "T32026" / "GA7" / "app.py")
+app.mount("/t3ga7", t3ga7)

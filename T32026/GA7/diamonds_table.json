@@ -1,0 +1,177 @@
+{
+"Fair|D": {
+"floor_mean": 4291,
+"n": 163,
+"sum": 699443
+},
+"Fair|E": {
+"floor_mean": 3682,
+"n": 224,
+"sum": 824838
+},
+"Fair|F": {
+"floor_mean": 3827,
+"n": 312,
+"sum": 1194025
+},
+"Fair|G": {
+"floor_mean": 4239,
+"n": 314,
+"sum": 1331126
+},
+"Fair|H": {
+"floor_mean": 5135,
+"n": 303,
+"sum": 1556112
+},
+"Fair|I": {
+"floor_mean": 4685,
+"n": 175,
+"sum": 819953
+},
+"Fair|J": {
+"floor_mean": 4975,
+"n": 119,
+"sum": 592103
+},
+"Good|D": {
+"floor_mean": 3405,
+"n": 662,
+"sum": 2254363
+},
+"Good|E": {
+"floor_mean": 3423,
+"n": 933,
+"sum": 3194260
+},
+"Good|F": {
+"floor_mean": 3495,
+"n": 909,
+"sum": 3177637
+},
+"Good|G": {
+"floor_mean": 4123,
+"n": 871,
+"sum": 3591553
+},
+"Good|H": {
+"floor_mean": 4276,
+"n": 702,
+"sum": 3001931
+},
+"Good|I": {
+"floor_mean": 5078,
+"n": 522,
+"sum": 2650994
+},
+"Good|J": {
+"floor_mean": 4574,
+"n": 307,
+"sum": 1404271
+},
+"Ideal|D": {
+"floor_mean": 2629,
+"n": 2834,
+"sum": 7450854
+},
+"Ideal|E": {
+"floor_mean": 2597,
+"n": 3903,
+"sum": 10138238
+},
+"Ideal|F": {
+"floor_mean": 3374,
+"n": 3826,
+"sum": 12912518
+},
+"Ideal|G": {
+"floor_mean": 3720,
+"n": 4884,
+"sum": 18171930
+},
+"Ideal|H": {
+"floor_mean": 3889,
+"n": 3115,
+"sum": 12115278
+},
+"Ideal|I": {
+"floor_mean": 4451,
+"n": 2093,
+"sum": 9317974
+},
+"Ideal|J": {
+"floor_mean": 4918,
+"n": 896,
+"sum": 4406695
+},
+"Premium|D": {
+"floor_mean": 3631,
+"n": 1603,
+"sum": 5820962
+},
+"Premium|E": {
+"floor_mean": 3538,
+"n": 2337,
+"sum": 8270443
+},
+"Premium|F": {
+"floor_mean": 4324,
+"n": 2331,
+"sum": 10081319
+},
+"Premium|G": {
+"floor_mean": 4500,
+"n": 2924,
+"sum": 13160170
+},
+"Premium|H": {
+"floor_mean": 5216,
+"n": 2360,
+"sum": 12311428
+},
+"Premium|I": {
+"floor_mean": 5946,
+"n": 1428,
+"sum": 8491146
+},
+"Premium|J": {
+"floor_mean": 6294,
+"n": 808,
+"sum": 5086030
+},
+"Very Good|D": {
+"floor_mean": 3470,
+"n": 1513,
+"sum": 5250817
+},
+"Very Good|E": {
+"floor_mean": 3214,
+"n": 2400,
+"sum": 7715165
+},
+"Very Good|F": {
+"floor_mean": 3778,
+"n": 2164,
+"sum": 8177367
+},
+"Very Good|G": {
+"floor_mean": 3872,
+"n": 2299,
+"sum": 8903461
+},
+"Very Good|H": {
+"floor_mean": 4535,
+"n": 1824,
+"sum": 8272552
+},
+"Very Good|I": {
+"floor_mean": 5255,
+"n": 1204,
+"sum": 6328079
+},
+"Very Good|J": {
+"floor_mean": 5103,
+"n": 678,
+"sum": 3460182
+}
+}
