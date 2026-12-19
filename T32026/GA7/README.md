@@ -12,7 +12,7 @@ against the exam code on npm `seedrandom`: `python tools/parity_check.py`, 50 em
 | Q4 | `q-hf-spaces-deploy-server` | static `index.html`, Gradio `app.py` (api_name `calc`), `requirements.txt` | you, on your Hugging Face account |
 | Q5 | `q-telegram-bot-server` | your tag and an example username | you, in Telegram with @BotFather (never share the token) |
 | Q6 | `q-juice-shop-flags-server` | CTF key, the three challenges, and flags = HMAC-SHA1(key, challenge name) as the exam text states | run Juice Shop yourself to learn the bugs (Lab 1 grades the explanation separately) |
-| Q7 | `q-fix-idor-api-server` | fixed `worker.js` (Bearer-only auth, ownership check, identical 404, numeric id, SSRF guard, no redirects) + `wrangler.jsonc` | you, on Cloudflare |
+| Q7 | `q-fix-idor-api-server` | fixed `worker.js` (Bearer-only auth, ownership check, identical 404, numeric id, SSRF guard, no redirects) + `wrangler.jsonc` | you, on Cloudflare, **or** as a FastAPI Docker Space on Hugging Face (`q7hf`: `app.py`, `Dockerfile`, `requirements.txt`, `README.md`; the exam accepts an `hf.space` URL) |
 | Q8 | `q-jwt-triage-server` | eight reasons in order (tokens re-verified independently in the tests) | paste |
 | Q9 | `q-cvss-score-server` | vector, score, rating | paste |
 | Q10 | `q-git-secret-review-server` | `<hash> <type> revoke` | paste |
@@ -26,6 +26,8 @@ The hub itself can never be the submitted URL for Q2/Q3/Q4/Q7: the grader requir
 * `GET /t3ga7/health`
 * `GET /t3ga7/{email}/answers`: every question (pasteable answers in full, deploy questions as values)
 * `GET /t3ga7/{email}/answers/{q1..q11}` (add `.txt` for the bare answer text)
-* `GET /t3ga7/{email}/files/{q2|q3|q4|q7}/{worker.js|wrangler.jsonc|index.html|app.py|requirements.txt}`: raw files for `curl -o`
+* `GET /t3ga7/{email}/files/{q2|q3|q4|q7|q7hf}/{worker.js|wrangler.jsonc|index.html|app.py|requirements.txt}`: raw files for `curl -o`
 
-Tests: `python -m pytest tests/test_t32026_ga7.py` (115 tests; runs the generated Workers in node with a mocked `fetch`).
+Tests: `python -m pytest tests/test_t32026_ga7.py` (134 tests; runs the generated Workers in node with a mocked `fetch`).
+
+Browser-solver wiring (static site, Render + Hugging Face origins): [SOLVER_INTEGRATION_GUIDE.md](SOLVER_INTEGRATION_GUIDE.md).

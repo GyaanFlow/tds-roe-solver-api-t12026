@@ -212,9 +212,89 @@ export default {{
   }},
 }};
 """
+    hf_app = f"""# Fixed notes API as a FastAPI app for a Hugging Face Docker Space (the exam accepts an hf.space URL for Q7).
+import re
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+USERS = {json.dumps(users, indent=2)}
+NOTES = {json.dumps(notes, indent=2)}
+APPROVED_PREVIEW = {json.dumps(g.PREVIEW_URL)}
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def reply(body: dict, status: int = 200) -> JSONResponse:
+    return JSONResponse(body, status_code=status)
+
+
+def authenticate(request: Request):
+    header = request.headers.get("authorization")
+    match = re.fullmatch(r"Bearer (\\S+)", (header or "").strip())
+    return USERS.get(match.group(1)) if match else None
+
+
+async def fetch_status() -> int:
+    # redirects are never followed: a 3xx counts as a failure, like redirect: "error" in the Worker
+    async with httpx.AsyncClient(follow_redirects=False, timeout=8) as client:
+        res = await client.get(APPROVED_PREVIEW)
+    if 300 <= res.status_code < 400:
+        raise RuntimeError("redirect")
+    return res.status_code
+
+
+@app.get("/notes/{{note_id}}")
+async def get_note(note_id: str, request: Request):
+    user = authenticate(request)
+    if user is None:
+        return reply({{"error": "unauthorised"}}, 401)
+    if not re.fullmatch(r"[0-9]{{1,9}}", note_id):
+        return reply({{"error": "bad id"}}, 400)
+    note = NOTES.get(note_id)
+    if note is None or note["owner"] != user:  # same body for missing and not-yours
+        return reply({{"error": "not found"}}, 404)
+    return reply({{"id": int(note_id), "owner": note["owner"], "text": note["text"]}})
+
+
+@app.get("/preview")
+async def preview(request: Request):
+    if authenticate(request) is None:
+        return reply({{"error": "unauthorised"}}, 401)
+    if request.query_params.get("url") != APPROVED_PREVIEW:  # rejected before any fetch
+        return reply({{"error": "url not allowed"}}, 400)
+    try:
+        return reply({{"status": await fetch_status()}})
+    except Exception:
+        return reply({{"error": "preview failed"}}, 502)
+
+
+@app.api_route("/{{path:path}}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+async def fallback(path: str, request: Request):
+    if authenticate(request) is None:
+        return reply({{"error": "unauthorised"}}, 401)
+    return reply({{"error": "not found"}}, 404)
+"""
+    hf_dockerfile = (
+        "FROM python:3.12-slim\n"
+        "WORKDIR /app\n"
+        "COPY requirements.txt .\n"
+        "RUN pip install --no-cache-dir -r requirements.txt\n"
+        "COPY app.py .\n"
+        "EXPOSE 7860\n"
+        'CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "7860"]\n'
+    )
+    hf_readme = f"---\ntitle: {v['word']}-notes\nsdk: docker\napp_port: 7860\npinned: false\n---\n\nNotes API.\n"
     name = f"{v['word']}-notes"
     wrangler = json.dumps({"name": name, "main": "worker.js", "compatibility_date": "2026-12-01"})
     return {"word": v["word"], "code": v["code"], "worker_name": name, "worker_js": worker, "wrangler_jsonc": wrangler,
+            "hf_space": f"{v['word']}-notes", "hf_app_py": hf_app, "hf_dockerfile": hf_dockerfile,
+            "hf_requirements_txt": "fastapi\nuvicorn\nhttpx\n", "hf_readme_md": hf_readme,
+            "hf_commands": ["hf auth login", f"hf repos create {v['word']}-notes --type space --sdk docker",
+                            *(f"hf upload <user>/{v['word']}-notes {f} --repo-type space" for f in
+                              ("app.py", "Dockerfile", "requirements.txt", "README.md")),
+                            "submit https://<user>-" + v["word"] + "-notes.hf.space"],
             "users": [{"name": u["name"], "note_ids": [n["id"] for n in u["notes"]]} for u in v["users"]],
             "submit": f"https://{name}.<your-subdomain>.workers.dev", "commands": ["npx wrangler login", "npx wrangler deploy"]}
 

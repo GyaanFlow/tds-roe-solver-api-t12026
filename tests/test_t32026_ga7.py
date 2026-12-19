@@ -355,3 +355,70 @@ def test_hub_mount_wiring_present():
     src = (ROOT / "hf_space" / "app.py").read_text(encoding="utf-8")
     assert "t3ga7" in src and 'app.mount("/t3ga7", t3ga7)' in src
     assert src.count("t3ga7") >= 5
+
+
+# ------------------------------------------------------------------ Q7 as a Hugging Face FastAPI Space
+def _load_hf_notes(email: str):
+    ns: dict = {"__name__": "hf_notes"}
+    exec(compile(solvers.q7_notes(email)["hf_app_py"], "app.py", "exec"), ns)
+    return ns
+
+
+@pytest.mark.skipif(sys.modules.get("httpx") is None and __import__("importlib").util.find_spec("httpx") is None,
+                    reason="httpx not installed")
+def test_q7_hf_space_app_passes_all_rules():
+    email = "a@b.com"
+    ns = _load_hf_notes(email)
+    calls: list[str] = []
+
+    async def fake_fetch() -> int:
+        calls.append("fetch")
+        return 200
+
+    ns["fetch_status"] = fake_fetch
+    c = TestClient(ns["app"], raise_server_exceptions=False)
+    v = g.notes_api(email)
+    u1, u2 = v["users"]
+    own, other = u1["notes"][0], u2["notes"][0]
+    H = {"Authorization": f"Bearer {u1['token']}"}
+    r = c.get(f"/notes/{own['id']}", headers=H)
+    assert r.status_code == 200 and r.json() == {"id": own["id"], "owner": own["owner"], "text": own["text"]}
+    a, b = c.get(f"/notes/{other['id']}", headers=H), c.get("/notes/999999", headers=H)
+    assert a.status_code == b.status_code == 404 and a.text == b.text
+    for hdr in (None, {"Authorization": "Bearer nope"}, {"Authorization": f"Basic {u1['token']}"},
+                {"Authorization": "Bearer"}, {"Authorization": "Bearer __proto__"}):
+        rr = c.get(f"/notes/{own['id']}", headers=hdr or {})
+        assert rr.status_code == 401 and "NOTE-" not in rr.text
+    for path in ("/notes/abc", "/notes/__proto__", "/notes/constructor", "/notes/%00", "/notes/1e3"):
+        assert c.get(path, headers=H).status_code in (400, 404)
+    assert c.get(f"/preview?url={g.PREVIEW_URL}").status_code == 401 and not calls
+    ok = c.get(f"/preview?url={g.PREVIEW_URL}", headers=H)
+    assert ok.status_code == 200 and ok.json() == {"status": 200} and calls == ["fetch"]
+    calls.clear()
+    for q in ("?url=http://169.254.169.254/", "", "?url=", "?url=https://example.com.evil.test/"):
+        assert c.get(f"/preview{q}", headers=H).status_code in (400, 403)
+    assert c.get("/preview?url=http://169.254.169.254/", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert calls == []
+    assert c.get(f"/notes/{u2['notes'][1]['id']}", headers={"Authorization": f"Bearer {u2['token']}"}).status_code == 200
+    assert c.get("/anything", headers=H).status_code == 404 and c.get("/anything").status_code == 401
+
+
+def test_q7_hf_space_failed_fetch_is_502_not_500():
+    ns = _load_hf_notes("a@b.com")
+
+    async def boom() -> int:
+        raise RuntimeError("redirect")
+
+    ns["fetch_status"] = boom
+    u1 = g.notes_api("a@b.com")["users"][0]
+    r = TestClient(ns["app"], raise_server_exceptions=False).get(
+        f"/preview?url={g.PREVIEW_URL}", headers={"Authorization": f"Bearer {u1['token']}"})
+    assert r.status_code == 502
+
+
+def test_q7hf_file_route():
+    for name in ("app.py", "Dockerfile", "requirements.txt", "README.md"):
+        r = client.get(f"/a%40b.com/files/q7hf/{name}")
+        assert r.status_code == 200 and r.text.strip()
+    assert "sdk: docker" in client.get("/a%40b.com/files/q7hf/README.md").text
+    assert "meadow-2cle" not in client.get("/a%40b.com/files/q7hf/app.py").text  # word only in name/readme, never required in code

@@ -16,6 +16,9 @@ FILES = {
     "q3": {"index.html": "index_html"},
     "q4": {"index.html": "index_html", "app.py": "app_py", "requirements.txt": "requirements_txt"},
     "q7": {"worker.js": "worker_js", "wrangler.jsonc": "wrangler_jsonc"},
+    # Q7 as a Hugging Face Docker Space (the exam also accepts an hf.space URL)
+    "q7hf": {"app.py": "hf_app_py", "Dockerfile": "hf_dockerfile", "requirements.txt": "hf_requirements_txt",
+             "README.md": "hf_readme_md"},
 }
 # questions whose single pasteable answer is in result["answer"]
 PASTE = {"q1", "q6", "q8", "q9", "q10", "q11"}
@@ -82,7 +85,9 @@ async def file(request: Request, qid: str, name: str, email: str | None = None):
     student = _email(request, email)
     if (bad := _bad_email(student)):
         return bad
-    key = FILES.get(qid.lower(), {}).get(name)
+    qid = qid.lower()
+    key = FILES.get(qid, {}).get(name)
     if not key:
         return JSONResponse(status_code=404, content={"error": "NO_SUCH_FILE", "files": FILES})
-    return PlainTextResponse(_solve(qid.lower(), student, _version(request))[key])
+    base = "q7" if qid == "q7hf" else qid
+    return PlainTextResponse(_solve(base, student, _version(request))[key])
