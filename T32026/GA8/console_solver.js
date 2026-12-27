@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "3.9.2";
+  const VERSION = "4.0.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -912,132 +912,294 @@
     };
   }
 
+  // ─── Question metadata (drives the cards + Solve-All order) ───
+  const Q_CONFIG = [
+    { id: "svc", num: "6·7·8", title: "Service Endpoints", desc: "attest keys + server URLs", marks: 6 },
+    { id: "q9",  num: "9",     title: "Skill Quest",       desc: "SKILL.md URL",            marks: 2 },
+    { id: "q1",  num: "1",     title: "Burn Notice",       desc: "IDOR → access → SSRF",    marks: 1 },
+    { id: "q2",  num: "2",     title: "Phish Desk",        desc: "email classifier + OCR",  marks: 1 },
+    { id: "q3",  num: "3",     title: "Deep Research",     desc: "memo-chain DFS",          marks: 1 },
+    { id: "q4",  num: "4",     title: "Formaliser",        desc: "constraint solver",       marks: 2 },
+    { id: "q5",  num: "5",     title: "Spec Game",         desc: "interview (needs AI Pipe)", marks: 2 },
+    { id: "q10", num: "10",    title: "Tiniest Brain",     desc: "train model locally",     marks: 2 },
+  ];
+  const SOLVE_ALL_ORDER = ["svc", "q9", "q1", "q2", "q3", "q4", "q5", "q10"];
+
+  // Run one question, update its answer, and return a short result summary.
+  async function solveOne(q) {
+    const user = window._ga8User || getUser();
+    const L = window._ga8Log || log;
+    switch (q) {
+      case "q1": {
+        const a = await solveQ1(user); setAnswer("q-burn-notice-server", a);
+        return a && a.flag ? `flag ${String(a.flag).slice(0, 20)}… · order ${a.admin_order_id}` : "submitted";
+      }
+      case "q2": {
+        const a = await solveQ2(user); setAnswer("q-phish-desk-server", a);
+        const arr = Array.isArray(a) ? a : [];
+        const ph = arr.filter((x) => x.verdict === "phish").length;
+        const lk = arr.filter((x) => x.indicator === "lookalike_link").length;
+        return `${arr.length} emails · ${ph} phish · ${lk} lookalike`;
+      }
+      case "q3": {
+        const a = await solveQ3(user); setAnswer("q-deep-research-server", a);
+        return a && a.completion_token ? `chain ${(a.chain || []).length} · total ${a.total}` : "submitted (partial)";
+      }
+      case "q4": {
+        const a = await solveQ4(user); setAnswer("q-formaliser-gauntlet-server", a);
+        return (a && a.objective != null) ? `objective ${a.objective}` : "submitted";
+      }
+      case "q5": {
+        const a = await solveQ5(user); setAnswer("q-spec-game-server", a);
+        const n = a ? Object.keys(a).filter((k) => k !== "receipts").length : 0;
+        return `${n} settings answered`;
+      }
+      case "svc": {
+        await setupServices(user);
+        const n = ["q6", "q7", "q8"].filter((s) => _cache[`attest_key_${s}`]).length;
+        return `${n || 3} attest keys · 3 URLs set`;
+      }
+      case "q9": { setupQ9(user); return "SKILL.md URL set"; }
+      case "q10": {
+        const a = await solveQ10(user);
+        if (a && a.characters) L(`Q10: Train with: uv run tiniest-brain-starter.py ${a.characters}`, "info");
+        return a && a.characters ? `chars ${a.characters} · train locally →` : "characters fetched";
+      }
+      default: throw new Error("unknown question " + q);
+    }
+  }
+
   // ─── Control Panel UI ───
   function createPanel() {
-    if (document.getElementById("ga8-solver-panel")) {
-      document.getElementById("ga8-solver-panel").remove();
-    }
+    const existing = document.getElementById("ga8-solver-panel");
+    if (existing) existing.remove();
+
+    const cardsHTML = Q_CONFIG.map((c) => `
+      <div class="ga8-card" data-card="${c.id}">
+        <div class="ga8-card-main" data-q="${c.id}" title="Run ${c.title}">
+          <span class="ga8-num">${c.num}</span>
+          <span class="ga8-meta">
+            <span class="ga8-title">${c.title}</span>
+            <span class="ga8-desc">${c.desc}</span>
+          </span>
+          <span class="ga8-badge" data-badge="${c.id}">●</span>
+        </div>
+        <div class="ga8-detail" data-detail="${c.id}"></div>
+      </div>`).join("");
 
     const panel = document.createElement("div");
     panel.id = "ga8-solver-panel";
     panel.innerHTML = `
       <style>
         #ga8-solver-panel {
-          position: fixed; top: 10px; right: 10px; z-index: 99999;
-          background: #1a1a2e; color: #e0e0e0; border: 2px solid #0f3460;
-          border-radius: 12px; padding: 16px; width: 360px;
-          font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px;
-          box-shadow: 0 8px 32px rgba(0,0,0,.5); max-height: 90vh; overflow-y: auto;
+          position: fixed; top: 14px; right: 14px; z-index: 2147483647;
+          width: 380px; max-height: 92vh; overflow: hidden;
+          display: flex; flex-direction: column;
+          background: #0f1226; color: #e7e9f3; border-radius: 16px;
+          font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; font-size: 13px;
+          box-shadow: 0 20px 60px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.05);
+          animation: ga8in .35s cubic-bezier(.2,.8,.2,1);
         }
-        #ga8-solver-panel h3 { margin: 0 0 8px; color: #e94560; font-size: 16px; }
-        #ga8-solver-panel .status { font-size: 11px; color: #4ade80; margin-bottom: 10px; }
-        #ga8-solver-panel .btn {
-          display: block; width: 100%; margin: 3px 0; padding: 8px 10px;
-          border: 1px solid #0f3460; border-radius: 6px; background: #16213e;
-          color: #e0e0e0; cursor: pointer; text-align: left; font-size: 12px;
+        @keyframes ga8in { from { opacity:0; transform: translateY(-12px) scale(.98);} to {opacity:1; transform:none;} }
+        @keyframes ga8spin { to { transform: rotate(360deg);} }
+        #ga8-solver-panel * { box-sizing: border-box; }
+        .ga8-head {
+          position: relative; padding: 16px 16px 14px;
+          background: linear-gradient(135deg,#7c3aed 0%,#db2777 55%,#f97316 120%);
         }
-        #ga8-solver-panel .btn:hover { background: #0f3460; }
-        #ga8-solver-panel .btn.done { border-color: #4ade80; color: #4ade80; }
-        #ga8-solver-panel .btn.fail { border-color: #f66; color: #f66; }
-        #ga8-solver-panel .btn.running { border-color: #fc6; color: #fc6; opacity: .7; pointer-events: none; }
-        #ga8-solver-panel .section { margin-top: 8px; padding-top: 6px; border-top: 1px solid #0f3460; }
-        #ga8-solver-panel .section-title { font-size: 10px; color: #888; text-transform: uppercase; margin-bottom: 4px; letter-spacing: 0.5px; }
-        #ga8-solver-panel #ga8-log {
-          margin-top: 8px; max-height: 180px; overflow-y: auto;
-          font-size: 11px; color: #888; padding: 6px;
-          background: #0d1117; border-radius: 6px; word-break: break-all;
-        }
-        #ga8-solver-panel .close-btn {
-          position: absolute; top: 8px; right: 12px; cursor: pointer;
-          color: #888; font-size: 18px; border: none; background: none;
-        }
+        .ga8-head h3 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: .2px; display:flex; align-items:center; gap:7px;}
+        .ga8-ver { font-size: 10px; font-weight: 600; background: rgba(255,255,255,.22); padding: 2px 7px; border-radius: 20px; }
+        .ga8-sub { margin-top: 3px; font-size: 11px; opacity: .92; }
+        .ga8-author { margin-top: 7px; font-size: 11px; opacity: .95; display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+        .ga8-author a { color: #fff; text-decoration: underline; text-underline-offset: 2px; }
+        .ga8-chip { background: rgba(0,0,0,.22); padding: 2px 8px; border-radius: 20px; }
+        .ga8-x { position:absolute; top:12px; right:12px; cursor:pointer; color:#fff; opacity:.85;
+                 font-size:16px; border:none; background:rgba(0,0,0,.18); width:24px; height:24px; border-radius:50%; line-height:1;}
+        .ga8-x:hover { opacity:1; background:rgba(0,0,0,.35); }
+        .ga8-prog { padding: 10px 16px 0; }
+        .ga8-prog-row { display:flex; justify-content:space-between; font-size:11px; color:#9aa0c0; margin-bottom:5px; }
+        .ga8-prog-row b { color:#e7e9f3; }
+        .ga8-bar { height:7px; background:#1c2140; border-radius:20px; overflow:hidden; }
+        .ga8-bar > i { display:block; height:100%; width:0%; border-radius:20px;
+                       background: linear-gradient(90deg,#34d399,#22d3ee); transition: width .4s ease; }
+        .ga8-status { padding: 7px 16px 0; font-size: 11px; color: #7dd3fc; word-break: break-all; }
+        .ga8-body { padding: 10px 16px 4px; overflow-y: auto; }
+        .ga8-body::-webkit-scrollbar{width:8px;} .ga8-body::-webkit-scrollbar-thumb{background:#2a305a;border-radius:8px;}
+        details.ga8-help { margin: 4px 0 10px; background:#151a37; border:1px solid #242a4d; border-radius:10px; overflow:hidden; }
+        details.ga8-help > summary { cursor:pointer; list-style:none; padding:9px 12px; font-size:12px; font-weight:600; color:#c7b3ff; }
+        details.ga8-help > summary::-webkit-details-marker{display:none;}
+        details.ga8-help > summary::before{content:'📘 '; }
+        details.ga8-help[open] > summary{ border-bottom:1px solid #242a4d; }
+        .ga8-help-body { padding: 10px 13px; font-size:11.5px; color:#b9bfe0; line-height:1.55; }
+        .ga8-help-body b{ color:#fff; } .ga8-help-body code{ background:#0d1020; padding:1px 5px; border-radius:4px; color:#7dd3fc; }
+        .ga8-help-body ol{ margin:5px 0 10px; padding-left:18px; } .ga8-help-body li{ margin:3px 0; }
+        .ga8-help-body a{ color:#7dd3fc; }
+        .ga8-card { background:#141937; border:1px solid #222848; border-radius:10px; margin:6px 0; overflow:hidden; transition:border-color .2s; }
+        .ga8-card:hover { border-color:#3a4170; }
+        .ga8-card-main { display:flex; align-items:center; gap:10px; padding:9px 11px; cursor:pointer; }
+        .ga8-card-main:hover { background:#1a2047; }
+        .ga8-num { flex:0 0 auto; min-width:34px; height:26px; padding:0 6px; display:flex; align-items:center; justify-content:center;
+                   font-size:11px; font-weight:700; color:#fff; border-radius:7px; background:linear-gradient(135deg,#6d28d9,#db2777); }
+        .ga8-meta { flex:1 1 auto; display:flex; flex-direction:column; min-width:0; }
+        .ga8-title { font-size:12.5px; font-weight:600; color:#f1f2fb; }
+        .ga8-desc { font-size:10.5px; color:#8b91b5; }
+        .ga8-badge { flex:0 0 auto; font-size:15px; color:#555c86; transition:.2s; }
+        .ga8-card.running .ga8-badge { color:#fbbf24; display:inline-block; animation:ga8spin 1s linear infinite; }
+        .ga8-card.done .ga8-badge { color:#34d399; }
+        .ga8-card.fail .ga8-badge { color:#fb7185; }
+        .ga8-card.done .ga8-num { background:linear-gradient(135deg,#059669,#22d3ee); }
+        .ga8-card.fail .ga8-num { background:linear-gradient(135deg,#be123c,#f97316); }
+        .ga8-detail { display:none; padding:0 11px 9px 55px; font-size:11px; color:#9aa0c0; word-break:break-word; }
+        .ga8-detail.show { display:block; }
+        .ga8-detail.ok { color:#6ee7b7; } .ga8-detail.err { color:#fda4af; }
+        .ga8-solveall { margin:6px 0 2px; padding:12px; width:100%; border:none; border-radius:11px; cursor:pointer;
+                        font-size:14px; font-weight:700; color:#fff; letter-spacing:.3px;
+                        background:linear-gradient(135deg,#7c3aed,#db2777); box-shadow:0 6px 18px rgba(219,39,119,.35); transition:.15s; }
+        .ga8-solveall:hover { filter:brightness(1.08); transform:translateY(-1px); }
+        .ga8-solveall:disabled { opacity:.6; cursor:default; transform:none; }
+        details.ga8-logwrap { margin:8px 0 2px; }
+        details.ga8-logwrap > summary { cursor:pointer; list-style:none; font-size:11px; color:#8b91b5; padding:4px 2px; }
+        details.ga8-logwrap > summary::-webkit-details-marker{display:none;}
+        details.ga8-logwrap > summary::before{content:'▸ '; } details.ga8-logwrap[open] > summary::before{content:'▾ '; }
+        #ga8-log { margin-top:5px; max-height:170px; overflow-y:auto; font-size:10.5px; color:#8b91b5;
+                   padding:8px; background:#0a0d1c; border-radius:8px; word-break:break-all; line-height:1.5; }
+        #ga8-log::-webkit-scrollbar{width:7px;} #ga8-log::-webkit-scrollbar-thumb{background:#2a305a;border-radius:7px;}
+        .ga8-foot { padding:9px 16px 13px; border-top:1px solid #1c2140; font-size:10.5px; color:#7a80a6; text-align:center; }
+        .ga8-foot a { color:#a78bfa; text-decoration:none; } .ga8-foot a:hover{ text-decoration:underline; }
+        .ga8-foot .heart { color:#fb7185; }
       </style>
-      <button class="close-btn" onclick="document.getElementById('ga8-solver-panel').remove()">✕</button>
-      <h3>GA8 Solver v${VERSION}</h3>
-      <div class="status" id="ga8-status">Loading...</div>
 
-      <div class="section">
-        <div class="section-title">Auto-Solve (same-origin)</div>
-        <button class="btn" data-q="q1">Q1 · Burn Notice — IDOR+SSRF</button>
-        <button class="btn" data-q="q2">Q2 · Phish Desk — email classifier</button>
-        <button class="btn" data-q="q3">Q3 · Deep Research — memo chain</button>
-        <button class="btn" data-q="q4">Q4 · Formaliser — constraint solver</button>
-        <button class="btn" data-q="q5">Q5 · Spec Game — interview client</button>
+      <div class="ga8-head">
+        <button class="ga8-x" title="Close">✕</button>
+        <h3>🔥 GA8 Auto-Solver <span class="ga8-ver">v${VERSION}</span></h3>
+        <div class="ga8-sub">TDS T3 2026 · Graded Assignment 8 · 10 questions · 17 marks</div>
+        <div class="ga8-author">
+          <span class="ga8-chip">👨‍💻 Gaurav Tomar</span>
+          <span class="ga8-chip">GitHub <a href="https://github.com/GyaanFlow" target="_blank" rel="noopener">@GyaanFlow</a></span>
+        </div>
       </div>
 
-      <div class="section">
-        <div class="section-title">Service Endpoints (auto-configured)</div>
-        <button class="btn" data-q="svc">Q6/Q7/Q8 · Configure attest key + URLs</button>
-        <button class="btn" data-q="q9">Q9 · Skill Quest — SKILL.md URL</button>
+      <div class="ga8-prog">
+        <div class="ga8-prog-row"><span>Progress</span><span><b id="ga8-prog-n">0</b> / ${Q_CONFIG.length} solved</span></div>
+        <div class="ga8-bar"><i id="ga8-prog-bar"></i></div>
+      </div>
+      <div class="ga8-status" id="ga8-status">Loading…</div>
+
+      <div class="ga8-body">
+        <details class="ga8-help">
+          <summary>New here? Quick start (30 seconds)</summary>
+          <div class="ga8-help-body">
+            <b>1 · Get a free AI Pipe token</b> <span style="opacity:.8">(only Q5 needs it)</span>
+            <ol>
+              <li>Open <a href="https://aipipe.org/login" target="_blank" rel="noopener">aipipe.org/login</a> in a new tab</li>
+              <li>Sign in with your <b>IITM email</b> (Google login)</li>
+              <li>Copy the <b>token</b> shown on your dashboard</li>
+              <li>Paste it when this solver asks (it's remembered for the session)</li>
+            </ol>
+            <b>2 · Run it</b>
+            <ol>
+              <li>Click <b>▶ Solve All</b> below — it fills every answer box on the page</li>
+              <li>Watch each card turn <span style="color:#34d399">green ✓</span> (Q2 pauses ~15 s for image OCR)</li>
+              <li>On the exam page, click each question's <b>Check</b>, then <b>Save</b></li>
+            </ol>
+            <b>Tips:</b> run single questions with the cards above Solve All. Q1/Q2 have limited checks/24h. Q10 trains a model locally with <code>uv run tiniest-brain-starter.py &lt;chars&gt;</code>.
+          </div>
+        </details>
+
+        ${cardsHTML}
+
+        <button class="ga8-solveall" data-q="all">▶ Solve All</button>
+
+        <details class="ga8-logwrap">
+          <summary>Console log</summary>
+          <div id="ga8-log"></div>
+        </details>
       </div>
 
-      <div class="section">
-        <div class="section-title">Other</div>
-        <button class="btn" data-q="q10">Q10 · Tiniest Brain — characters + tips</button>
-        <button class="btn" data-q="all" style="background:#0f3460;font-weight:bold">▶ Solve All</button>
+      <div class="ga8-foot">
+        Built with <span class="heart">♥</span> by <b>Gaurav Tomar</b> · <a href="https://github.com/GyaanFlow" target="_blank" rel="noopener">GyaanFlow</a><br>
+        Educational automation for the TDS ROE. Use responsibly.
       </div>
-
-      <div id="ga8-log"></div>
     `;
     document.body.appendChild(panel);
 
-    const logEl = panel.querySelector("#ga8-log");
+    panel.querySelector(".ga8-x").addEventListener("click", () => panel.remove());
 
+    const logEl = panel.querySelector("#ga8-log");
     window._ga8Log = (msg, type) => {
       log(msg, type);
-      const colors = { info: "#6cf", warn: "#fc6", error: "#f66", success: "#4ade80" };
-      const escaped = msg.replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      logEl.innerHTML += `<div style="color:${colors[type] || '#888'}">${escaped}</div>`;
+      const colors = { info: "#7dd3fc", warn: "#fbbf24", error: "#fb7185", success: "#34d399" };
+      const escaped = String(msg).replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      logEl.innerHTML += `<div style="color:${colors[type] || '#8b91b5'}">${escaped}</div>`;
       logEl.scrollTop = logEl.scrollHeight;
     };
 
-    panel.querySelectorAll(".btn[data-q]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const q = btn.dataset.q;
-        const origText = btn.textContent;
-        btn.className = "btn running";
-        btn.textContent = origText + " ⏳";
-        try {
-          await runQuestion(q);
-          btn.className = "btn done";
-          btn.textContent = origText + " ✓";
-        } catch (e) {
-          btn.className = "btn fail";
-          btn.textContent = origText + " ✗";
-          (window._ga8Log || log)(`Error: ${e.message}`, "error");
-        }
-      });
+    // ── Per-card status + progress helpers ──
+    const solved = new Set();
+    const setCard = (id, state, detail) => {
+      const card = panel.querySelector(`.ga8-card[data-card="${id}"]`);
+      const det = panel.querySelector(`.ga8-detail[data-detail="${id}"]`);
+      if (card) card.className = "ga8-card" + (state ? " " + state : "");
+      if (det && detail != null) {
+        det.textContent = detail;
+        det.className = "ga8-detail show" + (state === "done" ? " ok" : state === "fail" ? " err" : "");
+      }
+      if (state === "done") solved.add(id); else if (state === "running") {/* keep */}
+      const n = solved.size;
+      const pn = panel.querySelector("#ga8-prog-n"); if (pn) pn.textContent = n;
+      const pb = panel.querySelector("#ga8-prog-bar"); if (pb) pb.style.width = Math.round((n / Q_CONFIG.length) * 100) + "%";
+    };
+
+    const runCard = async (id) => {
+      setCard(id, "running", "working…");
+      try {
+        const summary = await solveOne(id);
+        setCard(id, "done", summary || "done ✓");
+        return true;
+      } catch (e) {
+        setCard(id, "fail", e.message || "failed");
+        (window._ga8Log || log)(`${id}: ${e.message}`, "error");
+        return false;
+      }
+    };
+
+    // single-question cards
+    panel.querySelectorAll(".ga8-card-main[data-q]").forEach((el) => {
+      el.addEventListener("click", () => runCard(el.dataset.q));
+    });
+
+    // Solve All
+    const allBtn = panel.querySelector(".ga8-solveall");
+    allBtn.addEventListener("click", async () => {
+      allBtn.disabled = true;
+      const orig = allBtn.textContent;
+      allBtn.textContent = "⏳ Solving…";
+      (window._ga8Log || log)("\n▶ Solve All started", "info");
+      for (const id of SOLVE_ALL_ORDER) {
+        (window._ga8Log || log)(`\n─── ${id.toUpperCase()} ───`, "info");
+        await runCard(id);
+        await sleep(300);
+      }
+      (window._ga8Log || log)(`\n✅ All done — ${solved.size}/${Q_CONFIG.length} ok. Review, then Check/Save on the exam.`, "success");
+      allBtn.disabled = false;
+      allBtn.textContent = "✅ Done — re-run?";
+      setTimeout(() => { allBtn.textContent = orig; }, 4000);
     });
   }
 
+  // Back-compat: run a question by id (used by any external caller).
   async function runQuestion(q) {
-    const user = window._ga8User || getUser();
     const L = window._ga8Log || log;
-
-    const solvers = {
-      q1: async () => { const a = await solveQ1(user); setAnswer("q-burn-notice-server", a); },
-      q2: async () => { const a = await solveQ2(user); setAnswer("q-phish-desk-server", a); },
-      q3: async () => { const a = await solveQ3(user); setAnswer("q-deep-research-server", a); },
-      q4: async () => { const a = await solveQ4(user); setAnswer("q-formaliser-gauntlet-server", a); },
-      q5: async () => { const a = await solveQ5(user); setAnswer("q-spec-game-server", a); },
-      svc: async () => { await setupServices(user); },
-      q9: () => { setupQ9(user); },
-      q10: async () => {
-        const a = await solveQ10(user);
-        if (a.characters) L(`Q10: Train with: uv run tiniest-brain-starter.py ${a.characters}`, "info");
-      },
-      all: async () => {
-        for (const qid of ["svc", "q9", "q1", "q2", "q3", "q4", "q5", "q10"]) {
-          L(`\n─── ${qid.toUpperCase()} ───`, "info");
-          try { await solvers[qid](); } catch (e) { L(`${qid}: ${e.message}`, "error"); }
-          await sleep(300);
-        }
-        L("\n✅ All done! Review answers, then Check/Save.", "success");
-      },
-    };
-
-    if (solvers[q]) await solvers[q]();
-    else L(`Unknown: ${q}`, "error");
+    if (q === "all") {
+      for (const id of SOLVE_ALL_ORDER) {
+        L(`\n─── ${id.toUpperCase()} ───`, "info");
+        try { await solveOne(id); } catch (e) { L(`${id}: ${e.message}`, "error"); }
+        await sleep(300);
+      }
+      L("\n✅ All done! Review answers, then Check/Save.", "success");
+      return;
+    }
+    try { await solveOne(q); } catch (e) { L(`${q}: ${e.message}`, "error"); }
   }
 
   // ─── Launch ───
