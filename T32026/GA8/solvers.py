@@ -591,6 +591,9 @@ def _solve_backtracking(spec: dict[str, Any]) -> tuple[dict[str, str], int] | No
     best: dict[str, Any] = {"cost": None, "assign": None}
     assign: dict[str, str] = {}
     counts: dict[str, int] = {m: 0 for m in machines}
+    # Node budget guards against a pathological instance hanging into a 502.
+    nodes = {"n": 0}
+    MAX_NODES = 5_000_000
 
     def feasible_prec(j, m):
         for a, b in precedence:
@@ -609,6 +612,9 @@ def _solve_backtracking(spec: dict[str, Any]) -> tuple[dict[str, str], int] | No
         return True
 
     def backtrack(i, cur_cost):
+        nodes["n"] += 1
+        if nodes["n"] > MAX_NODES:
+            return
         if best["cost"] is not None and cur_cost + suffix_lb[i] >= best["cost"]:
             return
         if i == len(order):

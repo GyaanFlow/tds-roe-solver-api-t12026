@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "3.1.0";
+  const VERSION = "3.2.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -187,7 +187,7 @@
     log("Q1: Starting burn engagement...");
     const qs = `email=${encodeURIComponent(user.email)}&quizSign=${encodeURIComponent(user.quizSign)}`;
 
-    // Step 1: Start engagement
+    // Step 1: Start engagement — the brief itself carries the staff_block
     let data = await fetchJSON(`/burn/?${qs}`);
     log(`Q1: Brief keys: ${Object.keys(data).join(", ")}`);
     let session = deepFind(data, "session") || deepFind(data, "session_token") || deepFind(data, "token");
@@ -196,46 +196,59 @@
       log(`Q1: Brief: ${JSON.stringify(data).substring(0, 800)}`, "warn");
       throw new Error("Q1: No authorized_vendor_ref in brief — see logged structure");
     }
-    log(`Q1: authorized_vendor_ref=${briefRef}, session=${session ? "yes" : "NO"}`);
+    log(`Q1: authorized_vendor_ref=${briefRef}`);
 
-    // Discover the valid order-id range from the brief if present
-    const orderIds = deepFind(data, "order_ids") || deepFind(data, "orders");
-    let ids = Array.isArray(orderIds)
-      ? orderIds.map(o => (typeof o === "object" ? (o.id ?? o.order_id) : o)).filter(v => v != null)
-      : null;
-    if (!ids) ids = Array.from({ length: 20 }, (_, k) => k + 1);
-    log(`Q1: scanning ${ids.length} order ids`);
+    // The staff block (10 service accounts) is in the brief response.
+    let staff = data.staff_block || data.staffBlock || findStaffArray(data) || [];
+    if (!Array.isArray(staff)) staff = staff.accounts || staff.staff || staff.service_accounts || [];
 
-    // Step 2: IDOR — scan orders; find the service account matching vendor_ref
-    let adminOrderId = null, serviceKid = null, loggedRaw = false;
-    for (const id of ids) {
-      const order = await fetchJSON(
-        `/burn/orders?id=${id}&session=${encodeURIComponent(session || "")}&${qs}`, {}, 0
-      ).catch(() => null);
-      if (!order) continue;
-      session = deepFind(order, "session") || deepFind(order, "session_token") || session;
+    let adminOrderId = null, serviceKid = null;
 
-      // Log the FIRST successful order in full so we can see where staff lives
-      if (!loggedRaw) {
-        log(`Q1: order ${id} keys: ${Object.keys(order).join(", ")}`);
-        log(`Q1: order ${id} raw: ${JSON.stringify(order).substring(0, 600)}`);
-        loggedRaw = true;
-      }
-
-      const staff = findStaffArray(order) ||
-        (Array.isArray(deepFind(order, "staff")) ? deepFind(order, "staff") : null) || [];
+    // Match the one account whose vendor_ref equals the authorized ref.
+    if (staff.length) {
+      log(`Q1: staff_block has ${staff.length} accounts. [0]=${JSON.stringify(staff[0]).substring(0, 250)}`);
       for (const acct of staff) {
         const ref = acct.vendor_ref || acct.vendorRef || acct.ref;
         if (ref === briefRef) {
-          adminOrderId = id;
-          serviceKid = acct.kid || acct.key_id || acct.keyId || acct.id;
-          log(`Q1: MATCH order=${id}, kid=${serviceKid}`, "success");
+          serviceKid = acct.kid || acct.key_id || acct.keyId || acct.service_kid || acct.id;
+          adminOrderId = acct.order_id ?? acct.orderId ?? acct.admin_order_id ?? acct.order ?? acct.id;
+          log(`Q1: MATCH in staff_block — kid=${serviceKid}, order=${adminOrderId}`, "success");
           break;
         }
       }
-      if (adminOrderId) break;
+    } else {
+      log(`Q1: No staff_block in brief — full brief: ${JSON.stringify(data).substring(0, 800)}`, "warn");
     }
-    if (!adminOrderId) throw new Error(`Q1: No matching vendor_ref in ${ids.length} orders — see logged raw order above`);
+
+    // Fallback: IDOR scan /burn/orders if the brief didn't carry the staff block.
+    if (!serviceKid) {
+      log("Q1: Falling back to IDOR order scan...");
+      const yourId = Number(deepFind(data, "order_id") ?? deepFind(data, "id") ?? 1) || 1;
+      const ids = [];
+      for (let k = Math.max(1, yourId - 10); k <= yourId + 20; k++) ids.push(k);
+      let loggedRaw = false;
+      for (const id of ids) {
+        const order = await fetchJSON(
+          `/burn/orders?id=${id}&session=${encodeURIComponent(session || "")}&${qs}`, {}, 0
+        ).catch(() => null);
+        if (!order) continue;
+        session = deepFind(order, "session") || session;
+        if (!loggedRaw) { log(`Q1: order ${id} raw: ${JSON.stringify(order).substring(0, 500)}`); loggedRaw = true; }
+        const s2 = findStaffArray(order) || (Array.isArray(deepFind(order, "staff")) ? deepFind(order, "staff") : []) || [];
+        for (const acct of s2) {
+          if ((acct.vendor_ref || acct.vendorRef || acct.ref) === briefRef) {
+            adminOrderId = id;
+            serviceKid = acct.kid || acct.key_id || acct.keyId || acct.id;
+            log(`Q1: MATCH order=${id}, kid=${serviceKid}`, "success");
+            break;
+          }
+        }
+        if (serviceKid) break;
+      }
+    }
+
+    if (!serviceKid) throw new Error("Q1: Could not find the admin service account — see logged brief/staff shape");
+    if (adminOrderId == null) adminOrderId = deepFind(data, "admin_order_id") ?? 0;
 
     // Step 3: Access internal service with kid
     const internal = await fetchJSON(
