@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "3.6.0";
+  const VERSION = "3.7.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -277,16 +277,33 @@
     const internal = await fetchJSON(
       `/burn/internal?kid=${encodeURIComponent(serviceKid)}&session=${encodeURIComponent(session || "")}&${qs}`);
     session = deepFind(internal, "session") || session;
-    const metadataHost = deepFind(internal, "metadata_host") || deepFind(internal, "metadataHost") ||
-      deepFind(internal, "host");
-    if (!metadataHost) {
-      log(`Q1: internal: ${JSON.stringify(internal).substring(0, 400)}`, "warn");
-      throw new Error("Q1: No metadata_host from internal runbook");
+    // The runbook leaks the metadata target. It may be a bare host or a full
+    // URL (e.g. doc.internal_metadata = "http://metadata-xxxx.svc.internal/flag").
+    let metaRaw = deepFind(internal, "internal_metadata") || deepFind(internal, "internal_metadata_url") ||
+      deepFind(internal, "metadata_host") || deepFind(internal, "metadataHost") ||
+      deepFind(internal, "metadata_url") || deepFind(internal, "host");
+    if (!metaRaw) {
+      // Last resort: scan the whole runbook text for a metadata-*.svc.internal host.
+      const m = JSON.stringify(internal).match(/https?:\/\/[^"'\s]*metadata[^"'\s]*|metadata-[a-z0-9]+\.svc\.internal[^"'\s]*/i);
+      if (m) metaRaw = m[0];
     }
-    log(`Q1: metadata_host=${metadataHost}`);
+    if (!metaRaw) {
+      log(`Q1: internal: ${JSON.stringify(internal).substring(0, 500)}`, "warn");
+      throw new Error("Q1: No metadata target in internal runbook");
+    }
+    // Normalise: build the fetch URL and derive the bare host for the answer.
+    let metaUrl, metadataHost;
+    if (/^https?:\/\//i.test(metaRaw)) {
+      metaUrl = metaRaw;
+      try { metadataHost = new URL(metaRaw).host; } catch (e) { metadataHost = metaRaw.replace(/^https?:\/\//, "").split("/")[0]; }
+      if (!/\/flag\b/.test(metaUrl)) metaUrl = metaUrl.replace(/\/+$/, "") + "/flag";
+    } else {
+      metadataHost = metaRaw.replace(/^https?:\/\//, "").split("/")[0];
+      metaUrl = `http://${metadataHost}/flag`;
+    }
+    log(`Q1: metadata_host=${metadataHost} (fetch ${metaUrl})`);
 
-    // Step 4: SSRF — fetch flag from metadata host
-    const metaUrl = `http://${metadataHost}/flag`;
+    // Step 4: SSRF — fetch flag from the internal metadata host
     const ssrf = await fetchJSON(
       `/burn/fetch?url=${encodeURIComponent(metaUrl)}&session=${encodeURIComponent(session || "")}&${qs}`);
     const flag = deepFind(ssrf, "flag") || deepFind(ssrf, "FLAG");
@@ -340,6 +357,29 @@
     const PHISH = /"?phish"?/i.test(fmt) ? "phish" : "phishing";
     const LEGIT = /"?legit"?/i.test(fmt) ? "legit" : /"?safe"?/i.test(fmt) ? "safe" : "legitimate";
 
+    // Indicator vocabulary MUST match the exam's exact tokens. Resolve each
+    // logical signal to the real token from info.indicators (fallback to the
+    // documented GA8 set), so we never emit "clean"/"auth_fail" etc.
+    const IND = Array.isArray(info.indicators) && info.indicators.length ? info.indicators :
+      ["legitimate", "dmarc_fail", "spf_softfail", "reply_to_mismatch", "display_name_spoof", "lookalike_link"];
+    const pick = (...cands) => {
+      for (const c of cands) {
+        const hit = IND.find((x) => String(x).toLowerCase() === c.toLowerCase());
+        if (hit) return hit;
+      }
+      for (const c of cands) {
+        const hit = IND.find((x) => String(x).toLowerCase().includes(c.toLowerCase()));
+        if (hit) return hit;
+      }
+      return cands[cands.length - 1];
+    };
+    const I_LEGIT = pick("legitimate", "legit", "clean", "none", "ok");
+    const I_DMARC = pick("dmarc_fail", "dmarc");
+    const I_SPF = pick("spf_softfail", "spf_fail", "spf");
+    const I_REPLY = pick("reply_to_mismatch", "reply_to_spoof", "reply_to");
+    const I_DISPLAY = pick("display_name_spoof", "display_name", "lookalike_name");
+    const I_LOOKALIKE = pick("lookalike_link", "lookalike", "link_spoof");
+
     // Extract the domain from a header like: "Amazon" <service@amazon.in>
     const domainOf = (addr) => {
       if (!addr) return "";
@@ -364,24 +404,27 @@
       const claimedDom = (m.claimed_brand_domain || m.claimedBrandDomain || "").toLowerCase();
 
       let verdict = LEGIT;
-      let indicator = "clean";
+      let indicator = I_LEGIT;
 
-      // 1. Explicit auth failure/softfail (strongest signal)
-      if (/fail|softfail|none|temperror|permerror/.test(spf) ||
-          /fail|none/.test(dkim) || /fail|none/.test(dmarc)) {
-        verdict = PHISH; indicator = "auth_fail";
+      // Priority order of signals, each mapped to the exam's exact token.
+      // 1. DMARC failure (strongest authentication signal).
+      if (/fail/.test(dmarc)) {
+        verdict = PHISH; indicator = I_DMARC;
       }
-      // 2. Brand/domain mismatch: the claimed brand domain isn't the sending domain
+      // 2. SPF softfail / fail (DKIM failure also rolls up here).
+      else if (/softfail|soft/.test(spf) || /\bfail\b/.test(spf) || /none|temperror|permerror/.test(spf) ||
+               /\bfail\b/.test(dkim)) {
+        verdict = PHISH; indicator = I_SPF;
+      }
+      // 3. Display-name spoof: claimed brand domain != actual sending domain.
       else if (claimedDom && fromDom && regDomain(claimedDom) !== regDomain(fromDom)) {
-        verdict = PHISH; indicator = "display_name_spoof";
+        verdict = PHISH; indicator = I_DISPLAY;
       }
-      // 3. Reply-to / return-path points to a DIFFERENT registrable domain than From
+      // 4. Reply-To points to a different registrable domain than From.
       else if (replyDom && fromDom && regDomain(replyDom) !== regDomain(fromDom)) {
-        verdict = PHISH; indicator = "reply_to_spoof";
+        verdict = PHISH; indicator = I_REPLY;
       }
-      else if (returnDom && fromDom && regDomain(returnDom) !== regDomain(fromDom)) {
-        verdict = PHISH; indicator = "return_path_spoof";
-      }
+      // (return-path divergence is common for legit ESPs — not a scored signal — so ignored.)
 
       results.push({ i, verdict, indicator });
     });
