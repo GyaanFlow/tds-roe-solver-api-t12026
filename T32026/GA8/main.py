@@ -33,6 +33,81 @@ async def health():
     return {"status": "ok", "service": "t3ga8", "questions": list(solvers.QUESTIONS)}
 
 
+# ---- Static solver integration ----
+@router.get("/{email}/api")
+@router.get("/api", include_in_schema=False)
+async def solver_api(request: Request, email: str | None = None):
+    """Returns all info a static solver needs to integrate GA8 live APIs.
+
+    Static solvers call this once to get service URLs and solver endpoints,
+    then render buttons/forms for each question.
+    """
+    student = _email(request, email)
+    if (bad := _bad_email(student)):
+        return bad
+
+    base = _get_base_url(request)
+    path = str(request.url.path)
+    prefix = path.rsplit("/api", 1)[0]
+    api_base = f"{base}{prefix}"
+
+    questions = []
+    for qid, q in solvers.QUESTIONS.items():
+        entry: dict[str, Any] = {
+            "qid": qid,
+            "id": q["id"],
+            "title": q["title"],
+            "weight": q["weight"],
+            "kind": q["kind"],
+            "description": q["description"],
+        }
+
+        if q["kind"] == "service":
+            if qid == "q9":
+                entry["skill_url"] = f"{api_base}/{student}/skill"
+                entry["search_url"] = f"{api_base}/{student}/q9/search?q={{keywords}}"
+                entry["submit_value"] = entry["skill_url"]
+                entry["usage"] = "Submit the skill_url to the exam page."
+            else:
+                svc_url = f"{api_base}/{student}/svc/{qid}"
+                entry["service_url"] = svc_url
+                entry["submit_value"] = svc_url
+                entry["attest_test"] = f"{svc_url}/attest?nonce=test"
+                entry["usage"] = "Submit the service_url to the exam page."
+        elif q["kind"] == "solve":
+            entry["solver_url"] = f"{api_base}/{student}/solve/{qid}"
+            entry["method"] = "POST"
+            entry["body"] = {"quizSign": "<from exam page URL>"}
+            if qid == "q5":
+                entry["body"]["aiPipeToken"] = "<from aipipe.org>"
+            entry["usage"] = "POST quizSign to solver_url. Response contains the answer JSON."
+
+        questions.append(entry)
+
+    return {
+        "email": student,
+        "api_base": api_base,
+        "config_url": f"{api_base}/{student}/config",
+        "attest_key_set": get_attest_key(student) is not None,
+        "questions": questions,
+        "integration_guide": {
+            "step1": "Call POST /config with {attest_key} to set your attest key (for Q6/Q7/Q8).",
+            "step2": "For Q6/Q7/Q8: submit the service_url directly to the exam page.",
+            "step3": "For Q9: submit the skill_url to the exam page.",
+            "step4": "For Q1-Q5,Q10: POST {quizSign} to the solver_url, get the answer JSON back.",
+            "cors": "All endpoints support CORS from any origin.",
+        },
+    }
+
+
+def _get_base_url(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    host = request.headers.get("x-forwarded-host", request.headers.get("host", ""))
+    if host:
+        return f"{proto}://{host}"
+    return str(request.base_url).rstrip("/")
+
+
 # ---- Info ----
 @router.get("/{email}/info")
 @router.get("/info", include_in_schema=False)
@@ -175,16 +250,6 @@ async def file(request: Request, qid: str, name: str, email: str | None = None):
 
 # ---- Q9: Skill Quest — hosted SKILL.md and transcript search ----
 _transcript_index: list[dict] = []
-
-
-def _get_base_url(request: Request) -> str:
-    """Get the base URL for skill generation."""
-    # check for X-Forwarded headers (behind proxy)
-    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
-    host = request.headers.get("x-forwarded-host", request.headers.get("host", ""))
-    if host:
-        return f"{proto}://{host}"
-    return str(request.base_url).rstrip("/")
 
 
 @router.get("/{email}/skill")
