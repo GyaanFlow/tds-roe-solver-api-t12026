@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "3.4.0";
+  const VERSION = "3.5.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -528,28 +528,30 @@
     if (!token) throw new Error("Q5 needs an AI Pipe token");
 
     const values = {};
-    const receipts = {};
+    const receipts = {};          // setting -> receipt (what the exam wants)
+    const allReceipts = {};       // every receipt the channel has unlocked (raw)
     let asked = 0;
 
-    // Vague replies mean the client is deferring — push it to the written SOP.
-    const isVague = (t) => !t || /not sure|don'?t know|whatever|i think|maybe|depends|check|SOP|policy|defer|up to you|no strong/i.test(t);
+    const isVague = (t) => !t || /not sure|don'?t know|whatever|i think|maybe|depends|i'?ll have to|let me check|no strong|either/i.test(t);
 
     function extractValue(txt) {
       if (!txt) return "";
       const t = txt.trim();
-      // Prefer a quoted/backticked token
-      let m = t.match(/[`"']([^`"']{1,40})[`"']/);
+      let m = t.match(/[`"']([^`"']{1,40})[`"']/);              // quoted token
       if (m) return m[1].trim();
-      // "<setting> is/should be/use X" style
-      m = t.match(/(?:is|should be|use|set to|value is|=)\s*[:\-]?\s*([A-Za-z0-9_\-\/.%,]+)/i);
+      m = t.match(/\bSOP\b[^.]*?\b(?:says?|specif(?:ies|y)|is|uses?|=)\s*[:\-]?\s*([A-Za-z0-9_\-\/.%]+)/i);
       if (m) return m[1].trim().replace(/[.,;]$/, "");
-      // A short whole reply is itself the value
+      m = t.match(/(?:should be|set to|use|value is|it'?s|=)\s*[:\-]?\s*([A-Za-z0-9_\-\/.%]+)/i);
+      if (m) return m[1].trim().replace(/[.,;]$/, "");
       const first = t.split(/[.!?\n]/)[0].trim();
-      return first.length <= 40 ? first : first.slice(0, 40);
+      return first.length <= 40 ? first : "";
     }
 
     const transcript = [];
-    window._ga8Q5 = { transcript, values, receipts };
+    window._ga8Q5 = { transcript, values, receipts, allReceipts, settings };
+
+    // Returns {reply, newReceiptKeys} where newReceiptKeys are receipts that
+    // unlocked on THIS turn (so we can attribute them to the setting we asked).
     async function ask(question) {
       if (asked >= budget) return null;
       asked++;
@@ -560,56 +562,64 @@
           body: JSON.stringify({ email: user.email, quizSign: user.quizSign, question, session }),
         });
         session = reply.session || session;
-        if (reply.receipts) Object.assign(receipts, reply.receipts);
-        // Log the full client reply so the exact SOP values are visible.
-        const replyText = (reply.reply || reply.message || reply.answer || "").toString();
-        transcript.push({ q: question, a: replyText });
-        log(`Q5 ↪ ${replyText.substring(0, 180)}`);
-        return reply;
+        const before = new Set(Object.keys(allReceipts));
+        const rc = reply.receipts || reply.receipt || {};
+        if (typeof rc === "object" && !Array.isArray(rc)) Object.assign(allReceipts, rc);
+        else if (typeof rc === "string") allReceipts[rc] = rc;
+        const newKeys = Object.keys(allReceipts).filter((k) => !before.has(k));
+        const replyText = (reply.reply || reply.message || reply.answer || reply.text || "").toString();
+        transcript.push({ q: question, a: replyText, newReceipts: newKeys.map((k) => [k, allReceipts[k]]) });
+        log(`Q5 ↪ ${replyText.substring(0, 220)}`);
+        if (newKeys.length) log(`Q5   📎 new receipt(s): ${JSON.stringify(newKeys.map((k) => [k, allReceipts[k]]))}`);
+        return { reply, replyText, newKeys };
       } catch (e) {
         log(`Q5: ask error: ${e.message}`, "warn");
         return null;
       }
     }
 
-    // Pass 1: one SOP-grounded, terse-answer question per setting.
+    // Attribute a freshly-unlocked receipt to the setting it belongs to.
+    function assignReceipt(setting, newKeys, value) {
+      if (!newKeys || !newKeys.length) return;
+      // The receipt key or its payload usually names the value or the setting.
+      let chosen = newKeys.find((k) => k === setting || allReceipts[k] === value || k === value);
+      if (!chosen) chosen = newKeys.find((k) => String(k).includes(setting) || String(allReceipts[k]).includes(value));
+      if (!chosen) chosen = newKeys[0];
+      receipts[setting] = allReceipts[chosen] ?? chosen;
+    }
+
+    // Pass 1: ask each setting, grounding formatting settings in the SOP.
     for (const setting of settings) {
       if (asked >= budget) break;
       log(`Q5: ${setting} (${asked}/${budget})`);
       const r = await ask(
-        `Consult your official written SOP and tell me the exact value for "${setting}". ` +
-        `Reply with ONLY the value token, nothing else.`
+        `For the monthly sales report setting "${setting}": check your official written SOP ` +
+        `and tell me the exact value it specifies. Reply with ONLY the value token.`
       );
-      if (r?.reply) {
-        if (!isVague(r.reply) || receipts[setting]) values[setting] = extractValue(r.reply);
+      if (r) {
+        if (!isVague(r.replyText)) values[setting] = extractValue(r.replyText);
+        assignReceipt(setting, r.newKeys, values[setting]);
       }
     }
 
-    // Pass 2: follow up on settings with no receipt yet (these are the ones that score).
+    // Pass 2: follow up where no receipt unlocked yet (budget permitting).
     for (const setting of settings) {
       if (asked >= budget) break;
       if (receipts[setting]) continue;
       log(`Q5: follow-up ${setting} (${asked}/${budget})`);
       const r = await ask(
-        `Your SOP document has a specific entry for "${setting}". ` +
-        `What does the SOP say its value is? Give only that value.`
+        `I still need "${setting}". Quote the exact line from your written SOP for it, ` +
+        `and state the single value. Reply with just that value.`
       );
-      if (r?.reply && (!isVague(r.reply) || receipts[setting])) {
-        values[setting] = extractValue(r.reply);
-      }
-    }
-
-    // Anchor values to receipts where the receipt itself names the value.
-    for (const setting of settings) {
-      const rc = receipts[setting];
-      if (rc && typeof rc === "string") {
-        const m = rc.match(/[`"']([^`"']{1,40})[`"']/) || rc.match(/[:=]\s*([A-Za-z0-9_\-\/.%]+)/);
-        if (m && (!values[setting] || isVague(values[setting]))) values[setting] = m[1].trim();
+      if (r) {
+        if (!isVague(r.replyText)) values[setting] = extractValue(r.replyText);
+        assignReceipt(setting, r.newKeys, values[setting]);
       }
     }
 
     const answer = { ...values, receipts };
-    log(`Q5: ${Object.keys(values).length}/${settings.length} values, ${Object.keys(receipts).length}/${settings.length} receipts, asked=${asked}`, "success");
+    log(`Q5: ${Object.keys(values).length}/${settings.length} values, ${Object.keys(receipts).length}/${settings.length} receipts(by setting), asked=${asked}`, "success");
+    log(`Q5: full transcript saved to window._ga8Q5 — run: copy(JSON.stringify(window._ga8Q5,null,2))`, "warn");
     return answer;
   }
 
