@@ -6,11 +6,13 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from T32026.GA8.dashboard import DASHBOARD_HTML
 from T32026.GA8.main import router
+from T32026.GA8.console_page import router as console_router
 
 app = FastAPI(title="T3-2026 GA8 Helper Hub", version="1.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["*"])
 app.include_router(router)
+app.include_router(console_router, prefix="/console", tags=["console"])
 
 
 @app.middleware("http")

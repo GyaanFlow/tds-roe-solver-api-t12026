@@ -546,6 +546,32 @@ class TestIsolation:
 
 # ── No-store caching ────────────────────────────────────────────────────────
 
+class TestConsoleSolver:
+    def test_console_landing(self):
+        r = client.get("/console/")
+        assert r.status_code == 200
+        assert "GA8 Console Solver" in r.text
+        assert "solver.js" in r.text
+
+    def test_solver_js(self):
+        r = client.get("/console/solver.js")
+        assert r.status_code == 200
+        assert "application/javascript" in r.headers.get("content-type", "")
+        assert "solveQ1" in r.text
+        assert "GA8 Console Solver" in r.text
+
+    def test_api_endpoint(self):
+        r = client.get(f"/{EMAIL}/api")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["email"] == EMAIL
+        assert len(data["questions"]) == 10
+        q1 = next(q for q in data["questions"] if q["qid"] == "q1")
+        assert "solver_url" in q1
+        q6 = next(q for q in data["questions"] if q["qid"] == "q6")
+        assert "service_url" in q6
+
+
 class TestCaching:
     def test_no_store_header(self):
         r = client.get("/health")
