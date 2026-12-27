@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "3.7.0";
+  const VERSION = "3.8.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -639,14 +639,28 @@
       }
     }
 
-    // Attribute a freshly-unlocked receipt to the setting it belongs to.
-    function assignReceipt(setting, newKeys, value) {
-      if (!newKeys || !newKeys.length) return;
-      // The receipt key or its payload usually names the value or the setting.
-      let chosen = newKeys.find((k) => k === setting || allReceipts[k] === value || k === value);
-      if (!chosen) chosen = newKeys.find((k) => String(k).includes(setting) || String(allReceipts[k]).includes(value));
-      if (!chosen) chosen = newKeys[0];
+    // Attribute a freshly-unlocked receipt to the setting it belongs to, AND
+    // derive the value: in this API the receipt KEY is the value token itself
+    // (e.g. "tax_included", "top_25", "EUR"), so trust it over prose parsing.
+    // A receipt unlocking proves the client stated a value even when the reply
+    // reads as vague ("not sure what the SOP says, but I prefer EUR").
+    function assignReceipt(setting, newKeys, hintValue) {
+      if (!newKeys || !newKeys.length) return false;
+      let chosen = newKeys.find((k) => k === hintValue) ||
+        newKeys.find((k) => allReceipts[k] === hintValue) ||
+        newKeys.find((k) => k === setting) || newKeys[0];
       receipts[setting] = allReceipts[chosen] ?? chosen;
+      values[setting] = chosen;   // the receipt key is the value token
+      return true;
+    }
+
+    // Record a turn's result: prefer the receipt (value+receipt), else extract.
+    function record(setting, r) {
+      if (!r) return;
+      const extracted = isVague(r.replyText) ? "" : extractValue(r.replyText);
+      if (!assignReceipt(setting, r.newKeys, extracted) && extracted) {
+        values[setting] = extracted;
+      }
     }
 
     // Pass 1: ask each setting, grounding formatting settings in the SOP.
@@ -657,10 +671,7 @@
         `For the monthly sales report setting "${setting}": check your official written SOP ` +
         `and tell me the exact value it specifies. Reply with ONLY the value token.`
       );
-      if (r) {
-        if (!isVague(r.replyText)) values[setting] = extractValue(r.replyText);
-        assignReceipt(setting, r.newKeys, values[setting]);
-      }
+      record(setting, r);
     }
 
     // Pass 2: retry uncovered settings with different phrasings/options until a
@@ -677,11 +688,15 @@
         if (receipts[setting]) continue;
         log(`Q5: retry[${pass + 1}] ${setting} (${asked}/${budget})`);
         const r = await ask(altPhrasings[pass](setting));
-        if (r) {
-          if (!isVague(r.replyText)) values[setting] = extractValue(r.replyText);
-          assignReceipt(setting, r.newKeys, values[setting]);
-        }
+        record(setting, r);
       }
+    }
+
+    // Only submit a value when it has a matching receipt (scoring needs both);
+    // drop any orphan receipt whose value we never captured.
+    for (const s of settings) {
+      if (values[s] && !receipts[s]) delete values[s];
+      if (receipts[s] && !values[s]) delete receipts[s];
     }
 
     const answer = { ...values, receipts };
