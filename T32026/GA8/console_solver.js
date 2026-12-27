@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "4.0.0";
+  const VERSION = "4.1.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -1057,6 +1057,19 @@
                         background:linear-gradient(135deg,#7c3aed,#db2777); box-shadow:0 6px 18px rgba(219,39,119,.35); transition:.15s; }
         .ga8-solveall:hover { filter:brightness(1.08); transform:translateY(-1px); }
         .ga8-solveall:disabled { opacity:.6; cursor:default; transform:none; }
+        .ga8-actions { display:grid; grid-template-columns:1fr 1fr; gap:7px; margin:8px 0 2px; }
+        .ga8-act { padding:10px; border-radius:9px; cursor:pointer; font-size:12.5px; font-weight:600; color:#e7e9f3;
+                   border:1px solid #2a315c; background:#161c3c; transition:.15s; display:flex; align-items:center; justify-content:center; gap:5px; }
+        .ga8-act:hover { background:#1e2650; border-color:#3a4280; }
+        .ga8-act:disabled { opacity:.55; cursor:default; }
+        .ga8-act.save { border-color:#1f6f52; } .ga8-act.save:hover { background:#123a2c; }
+        .ga8-act.check { border-color:#7a5a16; color:#fcd34d; } .ga8-act.check:hover { background:#3a2c0e; }
+        .ga8-act.wide { grid-column:1 / -1; }
+        .ga8-min { position:absolute; top:12px; right:42px; cursor:pointer; color:#fff; opacity:.85;
+                   font-size:18px; border:none; background:rgba(0,0,0,.18); width:24px; height:24px; border-radius:50%; line-height:1; padding:0; }
+        .ga8-min:hover { opacity:1; background:rgba(0,0,0,.35); }
+        #ga8-solver-panel.min .ga8-prog, #ga8-solver-panel.min .ga8-status,
+        #ga8-solver-panel.min .ga8-body, #ga8-solver-panel.min .ga8-foot { display:none; }
         details.ga8-logwrap { margin:8px 0 2px; }
         details.ga8-logwrap > summary { cursor:pointer; list-style:none; font-size:11px; color:#8b91b5; padding:4px 2px; }
         details.ga8-logwrap > summary::-webkit-details-marker{display:none;}
@@ -1070,6 +1083,7 @@
       </style>
 
       <div class="ga8-head">
+        <button class="ga8-min" title="Minimize / expand">–</button>
         <button class="ga8-x" title="Close">✕</button>
         <h3>🔥 GA8 Auto-Solver <span class="ga8-ver">v${VERSION}</span></h3>
         <div class="ga8-sub">TDS T3 2026 · Graded Assignment 8 · 10 questions · 17 marks</div>
@@ -1109,6 +1123,12 @@
         ${cardsHTML}
 
         <button class="ga8-solveall" data-q="all">▶ Solve All</button>
+
+        <div class="ga8-actions">
+          <button class="ga8-act save" id="ga8-saveall" title="Click every Save button on the exam page">💾 Save All</button>
+          <button class="ga8-act check" id="ga8-checkall" title="Click every Check button — uses limited grader checks">✓ Check All</button>
+          <button class="ga8-act wide" id="ga8-copy" title="Copy all filled answers to clipboard as a backup">📋 Copy All Answers</button>
+        </div>
 
         <details class="ga8-logwrap">
           <summary>Console log</summary>
@@ -1184,6 +1204,68 @@
       allBtn.disabled = false;
       allBtn.textContent = "✅ Done — re-run?";
       setTimeout(() => { allBtn.textContent = orig; }, 4000);
+    });
+
+    // ── Click the exam page's own buttons (Save / Check), never the panel's ──
+    const clickExamButtons = async (matcher, label) => {
+      const L = window._ga8Log || log;
+      const cands = [...document.querySelectorAll('button, input[type=button], input[type=submit], [role="button"]')];
+      const hits = cands.filter((b) => {
+        if (panel.contains(b)) return false;                 // skip our own panel buttons
+        if (b.disabled) return false;
+        const t = (b.textContent || b.value || "").trim();
+        return t && matcher.test(t);
+      });
+      if (!hits.length) { L(`${label}: no matching buttons found on the page`, "warn"); return 0; }
+      let n = 0;
+      for (const b of hits) {
+        try { b.scrollIntoView({ block: "center" }); b.click(); n++; await sleep(350); } catch (e) {}
+      }
+      L(`${label}: clicked ${n} button(s)`, "success");
+      return n;
+    };
+
+    // 💾 Save All — safe, stores every answer
+    const saveBtn = panel.querySelector("#ga8-saveall");
+    saveBtn.addEventListener("click", async () => {
+      saveBtn.disabled = true; const o = saveBtn.textContent; saveBtn.textContent = "💾 Saving…";
+      await clickExamButtons(/^\s*save\b/i, "Save All");
+      saveBtn.disabled = false; saveBtn.textContent = o;
+    });
+
+    // ✓ Check All — spends grader checks, so confirm first (Q1/Q2 are rate-limited)
+    const checkBtn = panel.querySelector("#ga8-checkall");
+    checkBtn.addEventListener("click", async () => {
+      const ok = confirm("Check All clicks the Check button on EVERY question.\n\nThis spends a grader check each — and Q1/Q2 allow only a few checks per 24h.\n\nContinue?");
+      if (!ok) return;
+      checkBtn.disabled = true; const o = checkBtn.textContent; checkBtn.textContent = "✓ Checking…";
+      await clickExamButtons(/^\s*check\b/i, "Check All");
+      checkBtn.disabled = false; checkBtn.textContent = o;
+    });
+
+    // 📋 Copy All Answers — a backup of everything filled in
+    const copyBtn = panel.querySelector("#ga8-copy");
+    copyBtn.addEventListener("click", async () => {
+      const L = window._ga8Log || log;
+      const fields = [...document.querySelectorAll('[id^="q-"]')]
+        .filter((el) => "value" in el && el.value);
+      const dump = {};
+      fields.forEach((el) => { dump[el.id] = el.value; });
+      const text = JSON.stringify(dump, null, 2);
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+        else { const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+        const o = copyBtn.textContent; copyBtn.textContent = `✓ Copied ${fields.length} answers`;
+        setTimeout(() => { copyBtn.textContent = o; }, 2500);
+        L(`Copied ${fields.length} answer field(s) to clipboard`, "success");
+      } catch (e) { L(`Copy failed: ${e.message}`, "error"); }
+    });
+
+    // – Minimize / expand
+    const minBtn = panel.querySelector(".ga8-min");
+    minBtn.addEventListener("click", () => {
+      panel.classList.toggle("min");
+      minBtn.textContent = panel.classList.contains("min") ? "+" : "–";
     });
   }
 
