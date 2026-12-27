@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "4.1.0";
+  const VERSION = "4.2.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -969,6 +969,66 @@
     }
   }
 
+  // ─── Farewell: a sweet goodbye when the whole GA is solved ───
+  function showGoodbye() {
+    if (document.getElementById("ga8-bye")) return;
+    const ov = document.createElement("div");
+    ov.id = "ga8-bye";
+    ov.innerHTML = `
+      <div class="ga8-confetti"></div>
+      <div class="ga8-halo"></div>
+      <div class="ga8-bye-card">
+        <button class="ga8-bye-x" title="Close">✕</button>
+        <div class="ga8-cap">🎓</div>
+        <h2>Thank you, TDS ❤️</h2>
+        <div class="ga8-bye-sub">5 terms. One unforgettable journey.</div>
+        <div class="ga8-terms">
+          <span class="ga8-term" style="animation-delay:.10s">Term 1</span>
+          <span class="ga8-term" style="animation-delay:.20s">Term 2</span>
+          <span class="ga8-term" style="animation-delay:.30s">Term 3</span>
+          <span class="ga8-term" style="animation-delay:.40s">Term 4</span>
+          <span class="ga8-term last" style="animation-delay:.52s">Term 5 🏁</span>
+        </div>
+        <p class="ga8-bye-msg">
+          This is the <b>last GA8</b> — T3 2026, my <b>5th and final term</b> on this journey at
+          <b>IIT Madras BS</b>. From my very first ROE to this one, every assignment made me
+          build a little more, break a little less, and learn a lot. If this solver made your
+          exam a little lighter, then every late night was worth it. 🙌
+        </p>
+        <div class="ga8-sign">— Gaurav Tomar · <b>“GT Indian”</b> 🇮🇳</div>
+        <div class="ga8-bye-links">
+          <a href="https://www.linkedin.com/in/gaurav-tomar-630b2a316/" target="_blank" rel="noopener">💼 LinkedIn</a>
+          <a href="https://github.com/GyaanFlow" target="_blank" rel="noopener">🐙 GitHub</a>
+          <a href="https://github.com/GyaanFlow/tds-roe-solver-t12026" target="_blank" rel="noopener">🔧 The Solver</a>
+        </div>
+        <div class="ga8-bye-foot">
+          Keep building. Keep sharing. 🚀<br>
+          The best solver is the one you understand — so read the code, then make it yours.<br>
+          <span style="opacity:.75">See you on the other side. — GT Indian</span>
+        </div>
+      </div>`;
+    document.body.appendChild(ov);
+
+    // confetti
+    const colors = ["#f97316", "#db2777", "#7c3aed", "#22d3ee", "#34d399", "#fbbf24", "#60a5fa", "#f472b6"];
+    const layer = ov.querySelector(".ga8-confetti");
+    for (let i = 0; i < 100; i++) {
+      const p = document.createElement("i");
+      p.style.left = (Math.random() * 100) + "%";
+      p.style.background = colors[i % colors.length];
+      p.style.animationDelay = (Math.random() * 2.8) + "s";
+      p.style.animationDuration = (3 + Math.random() * 2.6) + "s";
+      if (Math.random() > 0.5) p.style.borderRadius = "50%";
+      if (Math.random() > 0.7) { p.style.width = "7px"; p.style.height = "7px"; }
+      layer.appendChild(p);
+    }
+    const close = () => ov.remove();
+    ov.querySelector(".ga8-bye-x").addEventListener("click", close);
+    ov.addEventListener("click", (e) => { if (e.target === ov) close(); });
+    document.addEventListener("keydown", function esc(e) { if (e.key === "Escape") { close(); document.removeEventListener("keydown", esc); } });
+  }
+  window._ga8Goodbye = showGoodbye; // manual trigger if you want to see it again
+
   // ─── Control Panel UI ───
   function createPanel() {
     const existing = document.getElementById("ga8-solver-panel");
@@ -1080,6 +1140,53 @@
         .ga8-foot { padding:9px 16px 13px; border-top:1px solid #1c2140; font-size:10.5px; color:#7a80a6; text-align:center; }
         .ga8-foot a { color:#a78bfa; text-decoration:none; } .ga8-foot a:hover{ text-decoration:underline; }
         .ga8-foot .heart { color:#fb7185; }
+
+        /* ── Farewell overlay ── */
+        #ga8-bye { position:fixed; inset:0; z-index:2147483647; display:flex; align-items:center; justify-content:center;
+          background:rgba(8,10,25,.80); backdrop-filter:blur(7px); -webkit-backdrop-filter:blur(7px);
+          font-family:'Segoe UI',system-ui,sans-serif; animation:ga8fade .45s ease; }
+        @keyframes ga8fade { from{opacity:0} to{opacity:1} }
+        #ga8-bye .ga8-confetti { position:absolute; inset:0; overflow:hidden; pointer-events:none; }
+        #ga8-bye .ga8-confetti i { position:absolute; top:-24px; width:9px; height:15px; opacity:.92; animation:ga8fall linear forwards; }
+        @keyframes ga8fall { 0%{transform:translateY(-10vh) rotate(0)} 100%{transform:translateY(110vh) rotate(760deg); opacity:.85} }
+        #ga8-bye .ga8-halo { position:absolute; width:min(90vw,640px); height:min(90vw,640px); border-radius:50%;
+          filter:blur(70px); opacity:.45; pointer-events:none;
+          background:conic-gradient(from 0deg,#f97316,#db2777,#a855f7,#22d3ee,#34d399,#f97316); animation:ga8rot 16s linear infinite; }
+        @keyframes ga8rot { to{transform:rotate(360deg)} }
+        #ga8-bye .ga8-bye-card { position:relative; width:min(92vw,520px); max-height:90vh; overflow-y:auto; text-align:center;
+          padding:36px 30px 26px; border-radius:24px; color:#fff;
+          background:linear-gradient(160deg,#1b0f3a 0%,#2a0f3d 52%,#3d1026 100%);
+          animation:ga8pop .6s cubic-bezier(.2,.9,.2,1), ga8glow 3.6s ease-in-out .6s infinite; }
+        @keyframes ga8glow {
+          0%,100% { box-shadow:0 30px 90px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.08), 0 0 60px rgba(219,39,119,.25); }
+          50%     { box-shadow:0 30px 90px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.14), 0 0 95px rgba(124,58,237,.42); }
+        }
+        #ga8-bye .ga8-bye-card::-webkit-scrollbar{width:8px;} #ga8-bye .ga8-bye-card::-webkit-scrollbar-thumb{background:#4a3a6a;border-radius:8px;}
+        @keyframes ga8pop { from{opacity:0;transform:scale(.85) translateY(24px)} to{opacity:1;transform:none} }
+        #ga8-bye .ga8-cap { font-size:54px; line-height:1; animation:ga8bob 2.6s ease-in-out infinite; }
+        @keyframes ga8bob { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-9px)} }
+        #ga8-bye h2 { font-size:28px; margin:10px 0 2px; font-weight:800; letter-spacing:.3px;
+          background:linear-gradient(90deg,#f97316,#db2777,#a855f7,#22d3ee,#f97316); background-size:220% auto;
+          -webkit-background-clip:text; background-clip:text; color:transparent; animation:ga8shine 5s linear infinite; }
+        @keyframes ga8shine { to{background-position:220% center} }
+        #ga8-bye .ga8-bye-sub { font-size:14px; color:#e9d5ff; opacity:.95; margin-bottom:4px; }
+        #ga8-bye .ga8-terms { display:flex; gap:8px; justify-content:center; margin:18px 0 14px; flex-wrap:wrap; }
+        #ga8-bye .ga8-term { padding:7px 12px; border-radius:12px; font-size:12px; font-weight:700;
+          background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.16); animation:ga8rise .55s backwards; }
+        #ga8-bye .ga8-term.last { background:linear-gradient(135deg,#db2777,#f97316); border-color:transparent; box-shadow:0 8px 24px rgba(219,39,119,.45); }
+        @keyframes ga8rise { from{opacity:0;transform:translateY(14px)} to{opacity:1;transform:none} }
+        #ga8-bye .ga8-bye-msg { font-size:13px; line-height:1.7; color:#dcd8f0; margin:8px 2px; }
+        #ga8-bye .ga8-bye-msg b { color:#fff; }
+        #ga8-bye .ga8-sign { font-size:14.5px; font-weight:700; margin-top:12px; color:#fde68a; }
+        #ga8-bye .ga8-bye-links { display:flex; gap:10px; justify-content:center; flex-wrap:wrap; margin:20px 0 6px; }
+        #ga8-bye .ga8-bye-links a { padding:9px 15px; border-radius:11px; font-size:12.5px; font-weight:600; color:#fff; text-decoration:none;
+          background:rgba(255,255,255,.10); border:1px solid rgba(255,255,255,.18); transition:.15s; }
+        #ga8-bye .ga8-bye-links a:hover { background:rgba(255,255,255,.22); transform:translateY(-2px); }
+        #ga8-bye .ga8-bye-foot { margin-top:16px; font-size:11.5px; color:#a79cce; line-height:1.65; }
+        #ga8-bye .ga8-bye-x { position:absolute; top:12px; right:14px; width:30px; height:30px; border-radius:50%; cursor:pointer;
+          border:none; background:rgba(255,255,255,.12); color:#fff; font-size:15px; }
+        #ga8-bye .ga8-bye-x:hover { background:rgba(255,255,255,.26); }
+        @media (prefers-reduced-motion: reduce) { #ga8-bye *, #ga8-bye .ga8-confetti i { animation-duration:.01ms !important; animation-iteration-count:1 !important; } }
       </style>
 
       <div class="ga8-head">
@@ -1088,7 +1195,8 @@
         <h3>🔥 GA8 Auto-Solver <span class="ga8-ver">v${VERSION}</span></h3>
         <div class="ga8-sub">TDS T3 2026 · Graded Assignment 8 · 10 questions · 17 marks</div>
         <div class="ga8-author">
-          <span class="ga8-chip">👨‍💻 Gaurav Tomar</span>
+          <span class="ga8-chip">👨‍💻 Gaurav Tomar · “GT Indian” 🇮🇳</span>
+          <span class="ga8-chip"><a href="https://www.linkedin.com/in/gaurav-tomar-630b2a316/" target="_blank" rel="noopener">💼 LinkedIn</a></span>
           <span class="ga8-chip">GitHub <a href="https://github.com/GyaanFlow" target="_blank" rel="noopener">@GyaanFlow</a></span>
         </div>
       </div>
@@ -1137,8 +1245,11 @@
       </div>
 
       <div class="ga8-foot">
-        Built with <span class="heart">♥</span> by <b>Gaurav Tomar</b> · <a href="https://github.com/GyaanFlow" target="_blank" rel="noopener">GyaanFlow</a><br>
-        Educational automation for the TDS ROE. Use responsibly.
+        Built with <span class="heart">♥</span> by <b>Gaurav Tomar</b> · <b>“GT Indian”</b> 🇮🇳<br>
+        <a href="https://www.linkedin.com/in/gaurav-tomar-630b2a316/" target="_blank" rel="noopener">LinkedIn</a> ·
+        <a href="https://github.com/GyaanFlow" target="_blank" rel="noopener">GitHub</a> ·
+        <a href="https://github.com/GyaanFlow/tds-roe-solver-t12026" target="_blank" rel="noopener">Solver repo</a><br>
+        Educational automation for the TDS ROE · T3 2026.
       </div>
     `;
     document.body.appendChild(panel);
@@ -1204,6 +1315,10 @@
       allBtn.disabled = false;
       allBtn.textContent = "✅ Done — re-run?";
       setTimeout(() => { allBtn.textContent = orig; }, 4000);
+      if (solved.size === Q_CONFIG.length) {
+        (window._ga8Log || log)("🎓 Every question solved — one last thing…", "success");
+        setTimeout(showGoodbye, 650);
+      }
     });
 
     // ── Click the exam page's own buttons (Save / Check), never the panel's ──
