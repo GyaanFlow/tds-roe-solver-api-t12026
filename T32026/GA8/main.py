@@ -212,7 +212,30 @@ async def solve(request: Request, qid: str, email: str | None = None):
         except Exception as e:
             return JSONResponse(status_code=502, content={"error": f"Solver failed: {e}"})
 
+    # For Q4, fill model_url to point at the hosted per-instance model.
+    if qid == "q4" and isinstance(result, dict) and isinstance(result.get("answer"), dict):
+        base = _get_base_url(request)
+        path = str(request.url.path)
+        prefix = path.rsplit("/solve/", 1)[0]
+        result["answer"]["model_url"] = f"{base}{prefix}/q4/model"
+
     return {"question": qid, "id": solvers.QUESTIONS[qid]["id"], **result}
+
+
+# ---- Q4 model hosting (public raw model URL for the certificate) ----
+@router.get("/{email}/q4/model")
+@router.get("/q4/model", include_in_schema=False)
+async def q4_model(request: Request, email: str | None = None):
+    student = _email(request, email)
+    if (bad := _bad_email(student)):
+        return bad
+    cached = solvers.get_q4_model(student)
+    if not cached:
+        return PlainTextResponse(
+            "% No model generated yet. POST /solve/q4 with your quizSign first.",
+            status_code=404,
+        )
+    return PlainTextResponse(cached["model"], media_type="text/plain; charset=utf-8")
 
 
 # ---- Code generators ----

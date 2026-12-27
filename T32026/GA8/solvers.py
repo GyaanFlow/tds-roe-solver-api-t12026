@@ -350,8 +350,16 @@ async def solve_research(email: str, quiz_sign: str, quiz: str = "") -> dict[str
 # Q4: Formaliser — fetch brief and generate model
 # ---------------------------------------------------------------------------
 
+# Cache of generated per-instance models, keyed by email (served via /q4/model)
+_q4_models: dict[str, dict[str, str]] = {}
+
+
+def get_q4_model(email: str) -> dict[str, str] | None:
+    return _q4_models.get(email.lower().strip())
+
+
 async def solve_formal(email: str, quiz_sign: str, quiz: str = "") -> dict[str, Any]:
-    """Fetch the brief and return the data for constraint modelling."""
+    """Fetch the brief, reconcile prose rules, solve, and return a certificate."""
     import httpx
 
     async with httpx.AsyncClient(timeout=30) as client:
@@ -359,30 +367,348 @@ async def solve_formal(email: str, quiz_sign: str, quiz: str = "") -> dict[str, 
                              params={"email": email, "quizSign": quiz_sign})
         if r.status_code != 200:
             return {"error": f"Failed to fetch brief: {r.status_code}"}
-
         data = r.json()
 
     brief_text = data.get("brief", "")
-    instance = data.get("instance", "")
-    machine_data = data.get("data", {})
+    instance = data.get("instance", "") or _extract_instance(brief_text)
+    block = data.get("data", {})
 
-    jobs = machine_data.get("jobs", [])
-    lines = machine_data.get("lines", [])
-    costs = machine_data.get("costs", {})
-    target = machine_data.get("objective_target", 0)
+    # Reconcile the TRUE constraints from the authoritative prose brief,
+    # falling back to the (possibly stale) data block where prose is silent.
+    spec = _reconcile_formal(brief_text, block)
+    if "error" in spec:
+        return {"error": spec["error"], "instance": instance}
 
-    # generate a MiniZinc model template
-    mzn = _generate_minizinc(jobs, lines, costs, machine_data, instance)
+    solution = _solve_assignment(spec)
+    if solution is None:
+        return {
+            "error": "No feasible assignment found under reconciled rules",
+            "instance": instance,
+            "spec": {k: v for k, v in spec.items() if k != "cost"},
+        }
+
+    assignment, objective = solution
+
+    # Build and cache a real per-instance MiniZinc model so model_url is reachable.
+    mzn = _build_minizinc(spec, instance)
+    _q4_models[email.lower().strip()] = {"model": mzn, "instance": instance}
+
+    answer = {
+        "assignment": assignment,
+        "objective": objective,
+        # model_url is filled in by the route layer (needs base URL); placeholder here
+        "model_url": None,
+    }
+    return {
+        "answer": answer,
+        "instance": instance,
+        "objective_target": spec.get("target", 0),
+        "feasible": objective <= spec.get("target", objective),
+        "note": "model_url must be set to the public /q4/model endpoint by the caller.",
+    }
+
+
+def _extract_instance(brief: str) -> str:
+    m = re.search(r"\b(FG-[0-9A-Fa-f]+)\b", brief or "")
+    return m.group(1) if m else ""
+
+
+def _reconcile_formal(brief: str, block: dict) -> dict[str, Any]:
+    """Parse the prose brief for the true constraints (Sections A–G).
+
+    The prose governs; the data block may be a stale snapshot. Costs come from
+    the data block (exemptions never change costs). Eligibility, capacity,
+    conflicts, precedence and the exact-count rule are read from the prose when
+    present, so Section F/G waivers are already reflected in Section B.
+    """
+    jobs = list(block.get("jobs", []))
+    machines = list(block.get("machines", block.get("lines", [])))
+    costs = block.get("cost", block.get("costs", {}))
+
+    if not jobs or not machines or not costs:
+        return {"error": "Data block missing jobs/machines/cost"}
+
+    # Tier = position in the machine list (M1=1 highest ... M6=6). Confirm from prose.
+    tier = {m: i + 1 for i, m in enumerate(machines)}
+
+    # --- Section B: eligibility (prose authoritative; includes Section G waivers) ---
+    eligibility: dict[str, list[str]] = {}
+    for jm in re.finditer(r"^\s*-\s*(J\d+)\s+is cleared for:\s*([^.\n]+)\.", brief, re.MULTILINE):
+        job = jm.group(1)
+        allowed = re.findall(r"M\d+", jm.group(2))
+        if job in jobs and allowed:
+            eligibility[job] = allowed
+    # Fallback to data block for any job the prose didn't list
+    block_elig = block.get("eligibility", block.get("clearances", {}))
+    for j in jobs:
+        if j not in eligibility:
+            eligibility[j] = list(block_elig.get(j, machines))
+
+    # --- Section A: capacity (max jobs per line) ---
+    cap = None
+    cm = re.search(r"may run MORE THAN (\d+) jobs", brief)
+    if cm:
+        cap = int(cm.group(1))
+    elif isinstance(block.get("capacity"), int):
+        cap = block["capacity"]
+
+    # --- Section E2: exact cardinality (line X exactly N jobs) ---
+    exact = None
+    em = re.search(r"Line\s+(M\d+)\s+must run EXACTLY\s+(\d+)\s+jobs", brief)
+    if em:
+        exact = (em.group(1), int(em.group(2)))
+    elif isinstance(block.get("exact_cardinality"), dict):
+        ec = block["exact_cardinality"]
+        if ec.get("line") and ec.get("count") is not None:
+            exact = (ec["line"], int(ec["count"]))
+
+    # --- Section C: separations (A and B must never share) ---
+    conflicts: list[tuple[str, str]] = []
+    for cmatch in re.finditer(r"-\s*(J\d+)\s+and\s+(J\d+)\s+must never share a line", brief):
+        conflicts.append((cmatch.group(1), cmatch.group(2)))
+    if not conflicts:
+        for pair in block.get("conflicts", block.get("separations", [])):
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                conflicts.append((pair[0], pair[1]))
+
+    # --- Section D: tier precedence (A strictly higher priority / lower tier than B) ---
+    precedence: list[tuple[str, str]] = []
+    for pm in re.finditer(
+        r"-\s*(J\d+)\s+must sit on a strictly higher-priority tier than\s+(J\d+)", brief
+    ):
+        precedence.append((pm.group(1), pm.group(2)))
+    if not precedence:
+        for pair in block.get("precedence", []):
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                precedence.append((pair[0], pair[1]))
+
+    target = block.get("objective_target", 0)
 
     return {
-        "brief": brief_text[:3000],
-        "instance": instance,
-        "data": machine_data,
-        "objective_target": target,
-        "minizinc_model": mzn,
-        "note": "Run this model with MiniZinc/OR-Tools to find the optimal assignment. "
-                "Host the model on GitHub and submit the raw URL.",
+        "jobs": jobs,
+        "machines": machines,
+        "cost": costs,
+        "tier": tier,
+        "eligibility": eligibility,
+        "capacity": cap,
+        "exact": exact,
+        "conflicts": conflicts,
+        "precedence": precedence,
+        "target": target,
     }
+
+
+def _solve_assignment(spec: dict[str, Any]) -> tuple[dict[str, str], int] | None:
+    """Solve the assignment with OR-Tools if available, else pure-Python B&B."""
+    try:
+        return _solve_ortools(spec)
+    except Exception:
+        return _solve_backtracking(spec)
+
+
+def _solve_ortools(spec: dict[str, Any]) -> tuple[dict[str, str], int] | None:
+    from ortools.sat.python import cp_model  # type: ignore
+
+    jobs = spec["jobs"]
+    machines = spec["machines"]
+    cost = spec["cost"]
+    tier = spec["tier"]
+    mi = {m: i for i, m in enumerate(machines)}
+
+    model = cp_model.CpModel()
+    x = {}
+    for j in jobs:
+        allowed = [mi[m] for m in spec["eligibility"][j] if m in mi]
+        v = model.NewIntVarFromDomain(cp_model.Domain.FromValues(allowed), f"x_{j}")
+        x[j] = v
+
+    if spec["capacity"] is not None:
+        for m in machines:
+            model.Add(sum(x[j] == mi[m] for j in jobs) <= spec["capacity"])
+
+    if spec["exact"]:
+        line, count = spec["exact"]
+        if line in mi:
+            model.Add(sum(x[j] == mi[line] for j in jobs) == count)
+
+    for a, b in spec["conflicts"]:
+        if a in x and b in x:
+            model.Add(x[a] != x[b])
+
+    # precedence: tier[assign[a]] < tier[assign[b]]
+    tier_of = {}
+    for j in jobs:
+        tv = model.NewIntVar(1, len(machines), f"t_{j}")
+        model.AddElement(x[j], [tier[m] for m in machines], tv)
+        tier_of[j] = tv
+    for a, b in spec["precedence"]:
+        if a in tier_of and b in tier_of:
+            model.Add(tier_of[a] < tier_of[b])
+
+    total = model.NewIntVar(0, 10**6, "total")
+    model.Add(total == sum(
+        _cost_term(model, x[j], jobs, machines, cost, j, mi) for j in jobs
+    ))
+    model.Minimize(total)
+
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = 10.0
+    status = solver.Solve(model)
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return None
+    assignment = {j: machines[solver.Value(x[j])] for j in jobs}
+    return assignment, int(solver.Value(total))
+
+
+def _cost_term(model, var, jobs, machines, cost, j, mi):
+    from ortools.sat.python import cp_model  # type: ignore
+    c = model.NewIntVar(0, 10**6, f"c_{j}")
+    model.AddElement(var, [int(cost.get(j, {}).get(m, 999)) for m in machines], c)
+    return c
+
+
+def _solve_backtracking(spec: dict[str, Any]) -> tuple[dict[str, str], int] | None:
+    """Pure-Python branch-and-bound. No external deps; fine for 18x6."""
+    jobs = spec["jobs"]
+    machines = spec["machines"]
+    cost = spec["cost"]
+    tier = spec["tier"]
+    cap = spec["capacity"]
+    exact = spec["exact"]
+    elig = {j: [m for m in spec["eligibility"][j] if m in machines] for j in jobs}
+    conflicts = [(a, b) for a, b in spec["conflicts"] if a in jobs and b in jobs]
+    precedence = [(a, b) for a, b in spec["precedence"] if a in jobs and b in jobs]
+
+    # Order jobs by fewest eligible options first (most constrained).
+    order = sorted(jobs, key=lambda j: len(elig[j]))
+
+    # Lower-bound helper: cheapest remaining cost ignoring interactions.
+    min_cost = {j: min(int(cost.get(j, {}).get(m, 999)) for m in elig[j]) for j in jobs}
+    suffix_lb = [0] * (len(order) + 1)
+    for i in range(len(order) - 1, -1, -1):
+        suffix_lb[i] = suffix_lb[i + 1] + min_cost[order[i]]
+
+    best: dict[str, Any] = {"cost": None, "assign": None}
+    assign: dict[str, str] = {}
+    counts: dict[str, int] = {m: 0 for m in machines}
+
+    def feasible_prec(j, m):
+        for a, b in precedence:
+            if a == j and b in assign and not (tier[m] < tier[assign[b]]):
+                return False
+            if b == j and a in assign and not (tier[assign[a]] < tier[m]):
+                return False
+        return True
+
+    def feasible_conf(j, m):
+        for a, b in conflicts:
+            if a == j and b in assign and assign[b] == m:
+                return False
+            if b == j and a in assign and assign[a] == m:
+                return False
+        return True
+
+    def backtrack(i, cur_cost):
+        if best["cost"] is not None and cur_cost + suffix_lb[i] >= best["cost"]:
+            return
+        if i == len(order):
+            if exact:
+                line, cnt = exact
+                if counts.get(line, 0) != cnt:
+                    return
+            if best["cost"] is None or cur_cost < best["cost"]:
+                best["cost"] = cur_cost
+                best["assign"] = dict(assign)
+            return
+        j = order[i]
+        # Try machines cheapest-first for this job
+        for m in sorted(elig[j], key=lambda mm: int(cost.get(j, {}).get(mm, 999))):
+            if cap is not None and counts[m] + 1 > cap:
+                continue
+            # exact-line upper bound pruning
+            if exact and m == exact[0] and counts[m] + 1 > exact[1]:
+                continue
+            if not feasible_conf(j, m) or not feasible_prec(j, m):
+                continue
+            assign[j] = m
+            counts[m] += 1
+            backtrack(i + 1, cur_cost + int(cost.get(j, {}).get(m, 999)))
+            counts[m] -= 1
+            del assign[j]
+
+    backtrack(0, 0)
+    if best["assign"] is None:
+        return None
+    return best["assign"], int(best["cost"])
+
+
+def _build_minizinc(spec: dict[str, Any], instance: str) -> str:
+    """Emit a real per-instance MiniZinc model reflecting the reconciled rules."""
+    jobs = spec["jobs"]
+    machines = spec["machines"]
+    cost = spec["cost"]
+    tier = spec["tier"]
+    nj, nl = len(jobs), len(machines)
+    mi = {m: i + 1 for i, m in enumerate(machines)}
+
+    rows = []
+    for j in jobs:
+        rows.append(", ".join(str(int(cost.get(j, {}).get(m, 999))) for m in machines))
+    cost_arr = " |\n  ".join(rows)
+
+    lines = [
+        f"% Instance: {instance}",
+        "% Meridian Logistics — reconciled per the prose brief (Sections A–G).",
+        f"int: nJobs = {nj};",
+        f"int: nLines = {nl};",
+        "set of int: JOBS = 1..nJobs;",
+        "set of int: LINES = 1..nLines;",
+        f"array[JOBS] of string: jobNames = {json.dumps(jobs)};",
+        f"array[LINES] of string: lineNames = {json.dumps(machines)};",
+        f"array[LINES] of int: tier = {json.dumps([tier[m] for m in machines])};",
+        f"array[JOBS, LINES] of int: cost = [|\n  {cost_arr}\n|];",
+        "array[JOBS] of var LINES: assign;",
+        "var int: totalCost = sum(j in JOBS)(cost[j, assign[j]]);",
+        "",
+        "% Section B — eligibility (includes Section G waivers)",
+    ]
+    for j in jobs:
+        allowed = [mi[m] for m in spec["eligibility"][j] if m in mi]
+        lines.append(f"constraint assign[{jobs.index(j)+1}] in {{{', '.join(map(str, allowed))}}};")
+
+    if spec["capacity"] is not None:
+        lines.append("")
+        lines.append("% Section A — capacity")
+        for m in machines:
+            lines.append(f"constraint sum(j in JOBS)(assign[j] == {mi[m]}) <= {spec['capacity']};")
+
+    if spec["exact"]:
+        line, cnt = spec["exact"]
+        if line in mi:
+            lines.append("")
+            lines.append("% Section E2 — exact cardinality (HARD)")
+            lines.append(f"constraint sum(j in JOBS)(assign[j] == {mi[line]}) == {cnt};")
+
+    if spec["conflicts"]:
+        lines.append("")
+        lines.append("% Section C — separations")
+        for a, b in spec["conflicts"]:
+            if a in jobs and b in jobs:
+                lines.append(f"constraint assign[{jobs.index(a)+1}] != assign[{jobs.index(b)+1}];")
+
+    if spec["precedence"]:
+        lines.append("")
+        lines.append("% Section D — tier precedence")
+        for a, b in spec["precedence"]:
+            if a in jobs and b in jobs:
+                lines.append(
+                    f"constraint tier[assign[{jobs.index(a)+1}]] < tier[assign[{jobs.index(b)+1}]];"
+                )
+
+    lines.append("")
+    lines.append("solve minimize totalCost;")
+    lines.append('output ["assignment: "] ++ [show(assign)] ++ ["\\nobjective: " ++ show(totalCost)];')
+    return "\n".join(lines)
 
 
 def _generate_minizinc(jobs, lines, costs, data, instance):

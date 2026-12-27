@@ -576,3 +576,118 @@ class TestCaching:
     def test_no_store_header(self):
         r = client.get("/health")
         assert r.headers.get("cache-control") == "no-store"
+
+
+class TestFormalSolver:
+    """Q4 constraint solver: parse prose, reconcile Section G, solve to target."""
+
+    BRIEF = """MERIDIAN LOGISTICS -- NIGHT SHIFT ASSIGNMENT BRIEF (instance FG-TESTCASE1)
+
+We run across 6 packing lines: M1 (priority tier 1), M2 (priority tier 2), M3 (priority tier 3), M4 (priority tier 4), M5 (priority tier 5), M6 (priority tier 6).
+
+SECTION A -- Line capacity.
+No packing line may run MORE THAN 4 jobs.
+
+SECTION B -- Clearances (eligibility).
+- J1 is cleared for: M2, M5.
+- J2 is cleared for: M4, M6.
+- J3 is cleared for: M1, M6.
+- J4 is cleared for: M1, M3, M5, M6.
+- J5 is cleared for: M1, M2.
+- J6 is cleared for: M1, M2, M5.
+- J7 is cleared for: M2, M4, M5, M6.
+- J8 is cleared for: M2, M4, M5, M6.
+- J9 is cleared for: M1, M2, M3.
+- J10 is cleared for: M2, M5, M6.
+- J11 is cleared for: M2, M3.
+- J12 is cleared for: M2, M4, M6.
+- J13 is cleared for: M1, M2.
+- J14 is cleared for: M1, M2, M3.
+- J15 is cleared for: M1, M3, M5, M6.
+- J16 is cleared for: M2, M4, M5, M6.
+- J17 is cleared for: M2, M3, M6.
+- J18 is cleared for: M1, M2, M3, M6.
+
+SECTION C -- Separations.
+- J10 and J2 must never share a line.
+- J17 and J7 must never share a line.
+- J11 and J8 must never share a line.
+- J12 and J14 must never share a line.
+- J1 and J17 must never share a line.
+
+SECTION D -- Tier precedence.
+- J3 must sit on a strictly higher-priority tier than J15 (lower tier number).
+- J17 must sit on a strictly higher-priority tier than J18 (lower tier number).
+- J3 must sit on a strictly higher-priority tier than J2 (lower tier number).
+- J9 must sit on a strictly higher-priority tier than J17 (lower tier number).
+
+SECTION E2 -- Line M2 must run EXACTLY 3 jobs.
+"""
+
+    BLOCK = {
+        "machines": ["M1", "M2", "M3", "M4", "M5", "M6"],
+        "jobs": [f"J{i}" for i in range(1, 19)],
+        "capacity": 4,
+        "cost": {
+            "J1": {"M1": 12, "M2": 8, "M3": 7, "M4": 13, "M5": 2, "M6": 12},
+            "J2": {"M1": 9, "M2": 12, "M3": 12, "M4": 3, "M5": 11, "M6": 11},
+            "J3": {"M1": 1, "M2": 11, "M3": 13, "M4": 11, "M5": 13, "M6": 11},
+            "J4": {"M1": 12, "M2": 12, "M3": 1, "M4": 13, "M5": 12, "M6": 10},
+            "J5": {"M1": 1, "M2": 8, "M3": 9, "M4": 10, "M5": 11, "M6": 10},
+            "J6": {"M1": 9, "M2": 7, "M3": 8, "M4": 10, "M5": 2, "M6": 7},
+            "J7": {"M1": 9, "M2": 11, "M3": 8, "M4": 7, "M5": 2, "M6": 8},
+            "J8": {"M1": 11, "M2": 1, "M3": 12, "M4": 7, "M5": 7, "M6": 13},
+            "J9": {"M1": 1, "M2": 12, "M3": 8, "M4": 13, "M5": 7, "M6": 12},
+            "J10": {"M1": 9, "M2": 2, "M3": 12, "M4": 10, "M5": 12, "M6": 11},
+            "J11": {"M1": 11, "M2": 13, "M3": 1, "M4": 13, "M5": 9, "M6": 8},
+            "J12": {"M1": 11, "M2": 12, "M3": 8, "M4": 1, "M5": 11, "M6": 10},
+            "J13": {"M1": 1, "M2": 13, "M3": 13, "M4": 8, "M5": 10, "M6": 10},
+            "J14": {"M1": 1, "M2": 2, "M3": 13, "M4": 11, "M5": 7, "M6": 7},
+            "J15": {"M1": 10, "M2": 9, "M3": 7, "M4": 7, "M5": 10, "M6": 1},
+            "J16": {"M1": 10, "M2": 13, "M3": 9, "M4": 3, "M5": 11, "M6": 10},
+            "J17": {"M1": 10, "M2": 9, "M3": 1, "M4": 8, "M5": 7, "M6": 11},
+            "J18": {"M1": 13, "M2": 11, "M3": 11, "M4": 9, "M5": 12, "M6": 1},
+        },
+        "eligibility": {"J5": ["M2"]},  # STALE: missing M1 (waived by Section G)
+        "objective_target": 27,
+    }
+
+    def test_reconcile_applies_section_g_waiver(self):
+        from T32026.GA8 import solvers
+        spec = solvers._reconcile_formal(self.BRIEF, self.BLOCK)
+        # Prose Section B lists M1 for J5 even though the data block is stale
+        assert "M1" in spec["eligibility"]["J5"]
+        assert spec["capacity"] == 4
+        assert spec["exact"] == ("M2", 3)
+        assert len(spec["conflicts"]) == 5
+        assert len(spec["precedence"]) == 4
+
+    def test_backtracking_hits_target(self):
+        from T32026.GA8 import solvers
+        spec = solvers._reconcile_formal(self.BRIEF, self.BLOCK)
+        sol = solvers._solve_backtracking(spec)
+        assert sol is not None
+        assignment, objective = sol
+        assert objective == 27
+        # Every job assigned to an eligible line
+        for j, m in assignment.items():
+            assert m in spec["eligibility"][j]
+        # M2 has exactly 3 jobs
+        assert sum(1 for m in assignment.values() if m == "M2") == 3
+        # Capacity respected
+        for m in spec["machines"]:
+            assert sum(1 for mm in assignment.values() if mm == m) <= 4
+        # Conflicts respected
+        for a, b in spec["conflicts"]:
+            assert assignment[a] != assignment[b]
+        # Precedence respected (lower tier number = higher priority)
+        for a, b in spec["precedence"]:
+            assert spec["tier"][assignment[a]] < spec["tier"][assignment[b]]
+
+    def test_model_contains_instance_token(self):
+        from T32026.GA8 import solvers
+        spec = solvers._reconcile_formal(self.BRIEF, self.BLOCK)
+        mzn = solvers._build_minizinc(spec, "FG-TESTCASE1")
+        assert "FG-TESTCASE1" in mzn
+        assert "minimize" in mzn
+        assert "J1" in mzn and "M2" in mzn
