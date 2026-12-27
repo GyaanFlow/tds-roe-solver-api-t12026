@@ -20,17 +20,65 @@
   }
 
   function getUser() {
+    // Try URL params first
     const params = new URLSearchParams(location.search);
-    const email = params.get("email");
-    const quizSign = params.get("quizSign");
-    if (!email || !quizSign) throw new Error("Open this from the exam page (need email & quizSign in URL)");
+    let email = params.get("email");
+    let quizSign = params.get("quizSign");
+
+    // Try extracting from page links (exam page renders links with email & quizSign)
+    if (!email || !quizSign) {
+      const links = document.querySelectorAll('a[href*="quizSign"]');
+      for (const a of links) {
+        try {
+          const u = new URL(a.href, location.origin);
+          const e = u.searchParams.get("email");
+          const q = u.searchParams.get("quizSign");
+          if (e && q) { email = e; quizSign = q; break; }
+        } catch {}
+      }
+    }
+
+    // Try extracting from curl copy buttons or pre/code elements
+    if (!email || !quizSign) {
+      const codes = document.querySelectorAll("pre, code");
+      for (const el of codes) {
+        const txt = el.textContent || "";
+        const m = txt.match(/email=([^\s&]+).*?quizSign=([^\s&"']+)/);
+        if (m) { email = decodeURIComponent(m[1]); quizSign = decodeURIComponent(m[2]); break; }
+      }
+    }
+
+    // Try extracting from any element with quizSign text
+    if (!email || !quizSign) {
+      const body = document.body.innerHTML;
+      const m = body.match(/email=([^&\s"'<>]+)&amp;quizSign=([^&\s"'<>]+)/);
+      if (m) { email = decodeURIComponent(m[1]); quizSign = decodeURIComponent(m[2].replace(/&amp;/g, "&")); }
+    }
+
+    // Last resort: prompt the user
+    if (!email || !quizSign) {
+      log("Could not auto-detect email/quizSign from page. Please paste them.", "warn");
+      email = email || prompt("Enter your exam email:");
+      quizSign = quizSign || prompt("Paste your quizSign (from exam page URL or question links):");
+    }
+
+    if (!email || !quizSign) throw new Error("Need email & quizSign to solve. Open this from the exam page.");
+
+    // Cache for reuse
+    window._ga8User = { email, quizSign };
+    log(`User: ${email}`, "success");
     return { email, quizSign };
   }
 
   async function fetchJSON(url, opts = {}) {
     const r = await fetch(url, opts);
+    const ct = r.headers.get("content-type") || "";
+    if (!ct.includes("json")) {
+      const txt = await r.text();
+      throw new Error(`Expected JSON but got ${ct}: ${txt.substring(0, 200)}`);
+    }
     const j = await r.json();
-    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    if (!r.ok) throw new Error(j.error || j.message || `HTTP ${r.status}`);
     return j;
   }
 
@@ -454,7 +502,7 @@
   }
 
   async function runQuestion(q) {
-    const user = getUser();
+    const user = window._ga8User || getUser();
     const L = window._ga8Log || log;
 
     const solvers = {
