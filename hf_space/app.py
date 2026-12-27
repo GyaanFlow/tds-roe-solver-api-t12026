@@ -47,12 +47,12 @@ class MultiTenantASGIMiddleware:
             from urllib.parse import unquote
             raw_path = scope.get("path", "")
             path = unquote(raw_path)
-            match = re.match(r"^/(ga1|ga2|ga3|ga4|ga5|ga6|ga7|ga8|t3ga5|t3ga7)/([^/]+@[^/]+)(/.*)?$", path)
+            match = re.match(r"^/(ga1|ga2|ga3|ga4|ga5|ga6|ga7|ga8|t3ga5|t3ga7|t3ga8)/([^/]+@[^/]+)(/.*)?$", path)
             if match:
                 ga_version = match.group(1)
                 email = match.group(2).strip()
                 rest = match.group(3) or "/"
-                if ga_version in ("t3ga5", "t3ga7"):
+                if ga_version in ("t3ga5", "t3ga7", "t3ga8"):
                     # a base URL saved with a trailing slash makes graders call ".../{email}//query"
                     rest = re.sub(r"/{2,}", "/", rest)
 
@@ -67,10 +67,11 @@ class MultiTenantASGIMiddleware:
                     "proration", "guardrail", "skill-scan", "budget-guard", "mcp", "guardrail-redteam", "mailroom", "a2a", "v2", "scrape-books",
                     "release-gate", "action-firewall", "terraform", "sanitize-output", "corroborate",
                     "build-corpus", "bqml", "promote", "adapt", "quantize", "pipeline", "verify-bundle",
-                    "stats", "verify", "hit", "count", "healthz", "work", "metrics", "logs", "stream.json", "docker.json", "s"
+                    "stats", "verify", "hit", "count", "healthz", "work", "metrics", "logs", "stream.json", "docker.json", "s",
+                    "svc", "code", "files", "info", "skill"
                 }
-                # t3ga5 has no tenant tokens: every segment after the email is a real route.
-                if ga_version not in ("t3ga5", "t3ga7") and parts and (parts[0].startswith("sess_") or parts[0] not in known_prefixes):
+                # t3ga5/t3ga7/t3ga8 have no tenant tokens: every segment after the email is a real route.
+                if ga_version not in ("t3ga5", "t3ga7", "t3ga8") and parts and (parts[0].startswith("sess_") or parts[0] not in known_prefixes):
                     possible_session_or_token = parts[0]
                     if ga_version == "ga1":
                         # GA1 has no session tokens.
@@ -101,7 +102,7 @@ class ConditionalCORSMiddleware(CORSMiddleware):
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             path = scope.get("path", "")
-            if path.startswith(("/ga1", "/ga2", "/ga3", "/ga4", "/ga5", "/ga6", "/ga7", "/ga8", "/t3ga5", "/t3ga7")):
+            if path.startswith(("/ga1", "/ga2", "/ga3", "/ga4", "/ga5", "/ga6", "/ga7", "/ga8", "/t3ga5", "/t3ga7", "/t3ga8")):
                 await self.app(scope, receive, send)
                 return
         await super().__call__(scope, receive, send)
@@ -388,6 +389,19 @@ def home() -> str:
       </div>
     </div>
 
+    <!-- T3-2026 GA8 -->
+    <div class="hub-card ga5">
+      <div>
+        <div class="hub-meta c-ga5">T3-2026 · Graded Assignment 8</div>
+        <div class="hub-title">GA8 Server Challenges Bench</div>
+        <div class="hub-desc">Hosted services for Durable Ledger, Merkle Vault &amp; Codebreaker (grader tests directly), automated solvers for Burn Notice, Phish Desk &amp; Deep Research chains, plus constraint-model and deploy-code generators.</div>
+      </div>
+      <div class="btn-stack">
+        <a href="/t3ga8/" class="btn b-ga5">Open GA8 Dashboard</a>
+        <a href="/t3ga8/docs" class="btn btn-secondary">API Reference</a>
+      </div>
+    </div>
+
     <!-- T3-2026 GA7 -->
     <div class="hub-card ga5">
       <div>
@@ -537,3 +551,7 @@ app.mount("/t3ga5", t3ga5)
 # Mount the T3-2026 GA7 helper (computed answers + deployable Cloudflare / Hugging Face files).
 t3ga7 = load_app("t3ga7_app", BASE / "T32026" / "GA7" / "app.py")
 app.mount("/t3ga7", t3ga7)
+
+# Mount the T3-2026 GA8 hub (hosted services for Q6/Q7/Q8 + automated solvers for Q1-Q4).
+t3ga8 = load_app("t3ga8_app", BASE / "T32026" / "GA8" / "app.py")
+app.mount("/t3ga8", t3ga8)
