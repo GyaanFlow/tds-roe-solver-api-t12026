@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "3.2.0";
+  const VERSION = "3.3.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -474,13 +474,17 @@
     })();
     log(`Q4: Brief has ${data.data?.jobs?.length || "?"} jobs, ${data.data?.machines?.length || "?"} machines`);
 
-    // Try the API solver first
+    // Send the brief we already fetched (same-origin) so the API solves offline
+    // instead of making an unreliable server-side call to the exam host.
     try {
-      log("Q4: Calling API solver...");
+      log("Q4: Calling API solver (with brief)...");
       const result = await fetchJSON(`${API_BASE}/${encodeURIComponent(user.email)}/solve/q4`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ quizSign: user.quizSign }),
+        body: JSON.stringify({
+          quizSign: user.quizSign,
+          brief: { brief: data.brief, data: data.data, instance: data.instance },
+        }),
       }, 1);
       if (result.answer && result.answer.assignment) {
         // Guarantee a reachable model_url (API builds it too, but override to be safe)
@@ -539,6 +543,8 @@
       return first.length <= 40 ? first : first.slice(0, 40);
     }
 
+    const transcript = [];
+    window._ga8Q5 = { transcript, values, receipts };
     async function ask(question) {
       if (asked >= budget) return null;
       asked++;
@@ -550,6 +556,10 @@
         });
         session = reply.session || session;
         if (reply.receipts) Object.assign(receipts, reply.receipts);
+        // Log the full client reply so the exact SOP values are visible.
+        const replyText = (reply.reply || reply.message || reply.answer || "").toString();
+        transcript.push({ q: question, a: replyText });
+        log(`Q5 ↪ ${replyText.substring(0, 180)}`);
         return reply;
       } catch (e) {
         log(`Q5: ask error: ${e.message}`, "warn");

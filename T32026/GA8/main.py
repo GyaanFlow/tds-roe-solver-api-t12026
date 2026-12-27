@@ -1,6 +1,7 @@
 """GA8 routes: health, info, config, solvers, service endpoints, code generation."""
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -200,12 +201,24 @@ async def solve(request: Request, qid: str, email: str | None = None):
             result = await solvers.solve_tiniest(student, quiz_sign, quiz)
         except Exception as e:
             return JSONResponse(status_code=502, content={"error": f"Solver failed: {e}"})
+    elif qid == "q4":
+        # Prefer the brief the browser already fetched (same-origin) over an
+        # unreliable server-side call to the exam host.
+        brief_data = body.get("brief") or body.get("brief_data") or None
+        if isinstance(brief_data, str):
+            try:
+                brief_data = json.loads(brief_data)
+            except Exception:
+                brief_data = None
+        try:
+            result = await solvers.solve_formal(student, quiz_sign, quiz, brief_data=brief_data)
+        except Exception as e:
+            return JSONResponse(status_code=502, content={"error": f"Solver failed: {e}"})
     else:
         solver_fn = {
             "q1": solvers.solve_burn,
             "q2": solvers.solve_phish,
             "q3": solvers.solve_research,
-            "q4": solvers.solve_formal,
         }.get(qid)
         try:
             result = await solver_fn(student, quiz_sign, quiz)

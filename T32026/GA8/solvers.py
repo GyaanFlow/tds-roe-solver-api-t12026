@@ -358,16 +358,28 @@ def get_q4_model(email: str) -> dict[str, str] | None:
     return _q4_models.get(email.lower().strip())
 
 
-async def solve_formal(email: str, quiz_sign: str, quiz: str = "") -> dict[str, Any]:
-    """Fetch the brief, reconcile prose rules, solve, and return a certificate."""
-    import httpx
+async def solve_formal(email: str, quiz_sign: str, quiz: str = "",
+                       brief_data: dict | None = None) -> dict[str, Any]:
+    """Reconcile prose rules, solve, and return a certificate.
 
-    async with httpx.AsyncClient(timeout=30) as client:
-        r = await client.get(f"{EXAM_ORIGIN}/formal/",
-                             params={"email": email, "quizSign": quiz_sign})
-        if r.status_code != 200:
-            return {"error": f"Failed to fetch brief: {r.status_code}"}
-        data = r.json()
+    If ``brief_data`` is supplied (the caller already fetched /formal/ from the
+    browser, same-origin), solve from it directly — no outbound call. Otherwise
+    fetch the brief server-side as a fallback.
+    """
+    data = brief_data
+    if not data or not data.get("data"):
+        import httpx
+        try:
+            async with httpx.AsyncClient(timeout=12) as client:
+                r = await client.get(f"{EXAM_ORIGIN}/formal/",
+                                     params={"email": email, "quizSign": quiz_sign})
+            if r.status_code != 200:
+                return {"error": f"Failed to fetch brief: {r.status_code}. "
+                                 "Pass the brief in the request body as 'brief'."}
+            data = r.json()
+        except Exception as e:
+            return {"error": f"Could not fetch brief server-side ({e}). "
+                             "Pass the brief in the request body as 'brief'."}
 
     brief_text = data.get("brief", "")
     instance = data.get("instance", "") or _extract_instance(brief_text)
