@@ -98,7 +98,7 @@ async def guess(request: Request, email: str | None = None):
 @router.get("/attest")
 async def attest(request: Request, nonce: str | None = None, email: str | None = None):
     student = _email(request, email)
-    result = attest_response(student, nonce)
+    result = attest_response(student, nonce, "q8")
     if isinstance(result, tuple):
         return JSONResponse(status_code=result[1], content=result[0])
     return result

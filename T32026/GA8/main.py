@@ -138,11 +138,26 @@ async def config(request: Request, email: str | None = None):
         body = await request.json()
     except Exception:
         return JSONResponse(status_code=400, content={"error": "invalid JSON"})
+    # Support per-service keys: attest_key_q6, attest_key_q7, attest_key_q8
+    # Also accept a single attest_key as fallback for all services
+    set_count = 0
+    for svc in ("q6", "q7", "q8"):
+        svc_key = body.get(f"attest_key_{svc}", "")
+        if svc_key and isinstance(svc_key, str) and len(svc_key) >= 8:
+            set_attest_key(student, svc_key, svc)
+            set_count += 1
+
+    # Fallback: single attest_key sets "default" (used if per-service key missing)
     key = body.get("attest_key", "")
-    if not key or not isinstance(key, str) or len(key) < 8:
-        return JSONResponse(status_code=400, content={"error": "attest_key must be at least 8 characters"})
-    set_attest_key(student, key)
-    return {"ok": True, "email": student, "attest_key_set": True}
+    if key and isinstance(key, str) and len(key) >= 8:
+        set_attest_key(student, key, "default")
+        set_count += 1
+
+    if set_count == 0:
+        return JSONResponse(status_code=400, content={
+            "error": "Provide attest_key (shared) or attest_key_q6/q7/q8 (per-service), min 8 chars"
+        })
+    return {"ok": True, "email": student, "keys_set": set_count}
 
 
 # ---- Solvers (exam server interaction) ----
@@ -209,16 +224,18 @@ async def code_gen(request: Request, qid: str, email: str | None = None):
         return bad
 
     qid = qid.lower()
-    attest_key = get_attest_key(student) or "YOUR_ATTEST_KEY"
 
     if qid == "q6":
-        files = solvers.gen_ledger_code(attest_key)
+        key = get_attest_key(student, "q6") or "YOUR_ATTEST_KEY"
+        files = solvers.gen_ledger_code(key)
         return {"question": "q6", "files": list(files.keys()), **files}
     elif qid == "q7":
-        files = solvers.gen_merkle_code(attest_key)
+        key = get_attest_key(student, "q7") or "YOUR_ATTEST_KEY"
+        files = solvers.gen_merkle_code(key)
         return {"question": "q7", "files": list(files.keys()), **files}
     elif qid == "q8":
-        files = solvers.gen_codebreaker_code(attest_key)
+        key = get_attest_key(student, "q8") or "YOUR_ATTEST_KEY"
+        files = solvers.gen_codebreaker_code(key)
         return {"question": "q8", "files": list(files.keys()), **files}
     else:
         return JSONResponse(status_code=404, content={
@@ -234,13 +251,13 @@ async def file(request: Request, qid: str, name: str, email: str | None = None):
         return bad
 
     qid = qid.lower()
-    attest_key = get_attest_key(student) or "YOUR_ATTEST_KEY"
 
     gen_map = {"q6": solvers.gen_ledger_code, "q7": solvers.gen_merkle_code, "q8": solvers.gen_codebreaker_code}
     if qid not in gen_map:
         return JSONResponse(status_code=404, content={"error": "NO_SUCH_FILE"})
 
-    files = gen_map[qid](attest_key)
+    svc_key = get_attest_key(student, qid) or "YOUR_ATTEST_KEY"
+    files = gen_map[qid](svc_key)
     # normalize name: worker.js -> worker_js
     key = name.replace(".", "_").replace("-", "_").lower()
     if key not in files:
