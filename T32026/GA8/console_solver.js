@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "3.9.1";
+  const VERSION = "3.9.2";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -390,6 +390,42 @@
     };
     const regDomain = (d) => d.split(".").slice(-2).join("."); // crude eTLD+1
 
+    // Core second-level label: "swiggy.in" -> "swiggy".
+    const coreLabel = (regdom) => {
+      const p = String(regdom || "").toLowerCase().split(".");
+      return p.length >= 2 ? p[p.length - 2] : (p[0] || "");
+    };
+    // Bounded Levenshtein distance (for typosquat detection).
+    const lev = (a, b) => {
+      a = a || ""; b = b || "";
+      const m = a.length, n = b.length;
+      if (Math.abs(m - n) > 4) return 99;
+      const dp = Array.from({ length: m + 1 }, (_, i) => { const row = new Array(n + 1).fill(0); row[0] = i; return row; });
+      for (let j = 0; j <= n; j++) dp[0][j] = j;
+      for (let i = 1; i <= m; i++)
+        for (let j = 1; j <= n; j++)
+          dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      return dp[m][n];
+    };
+    // A lookalike link *resembles* the brand domain but is not it — a typosquat,
+    // added words, or a different TLD on the same name. A legit mail that links to
+    // an unrelated domain (ESP, CDN, redirect) does NOT resemble the brand, so it
+    // is left alone. This avoids false-positive flips of genuine LEGIT messages.
+    const isLookalike = (linkDom, brandDom) => {
+      const L = regDomain(String(linkDom || "")), B = regDomain(String(brandDom || ""));
+      if (!L || !B || L === B) return false;          // same registrable domain = legit
+      const lc = coreLabel(L), bc = coreLabel(B);
+      if (!lc || !bc || bc.length < 4) return false;  // need a distinctive brand core
+      const linkFlat = String(linkDom).toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (linkFlat.includes(bc)) return true;          // swiggy-secure.xyz, swiggysupport.com
+      if (lc === bc) return true;                      // swiggy.net vs swiggy.in (TLD swap)
+      const d = lev(lc, bc);                           // sw1ggy / swiggi / amaz0n
+      if (d > 0 && d <= 2) return true;
+      // homoglyph/near match on the longer core even with a word appended
+      if (lc.includes(bc.slice(0, Math.max(4, bc.length - 1)))) return true;
+      return false;
+    };
+
     const results = [];
     messages.forEach((m, idx) => {
       const i = (m.i !== undefined) ? m.i : (m.id !== undefined ? m.id : idx);
@@ -485,12 +521,17 @@
           const dom = await ocrDomain(r.i);
           if (!dom) continue;
           const brand = r._claimed || r._from;
-          // Lookalike = link's registrable domain differs from the brand's.
-          if (brand && regDomain(dom) !== regDomain(brand) && regDomain(dom) !== regDomain(r._from || "")) {
+          // Flip to lookalike ONLY if the OCR'd link resembles the brand domain
+          // (typosquat / added words / TLD swap). Differing-but-unrelated domains
+          // on a legit mail are left as legit. Must not just be a self-link to the
+          // real From domain.
+          const resembles = isLookalike(dom, brand) &&
+                            regDomain(dom) !== regDomain(r._from || "");
+          if (resembles) {
             r.verdict = PHISH; r.indicator = I_LOOKALIKE;
             log(`Q2: i=${r.i} lookalike link "${dom}" vs brand "${brand}" → phish`, "success");
           } else {
-            log(`Q2: i=${r.i} link "${dom}" matches brand — legit`);
+            log(`Q2: i=${r.i} link "${dom}" (brand "${brand}") — not a lookalike, legit`);
           }
         }
         try { await worker.terminate(); } catch (e) {}
