@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "3.9.0";
+  const VERSION = "3.9.1";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -436,10 +436,32 @@
     const stillLegit = results.filter((r) => r.verdict === LEGIT);
     if (linkTmpl && stillLegit.length) {
       let worker = null;
+      // Resolve createWorker across the different shapes the CDN bundles use:
+      // some expose it as a named export, some only under `.default`, and the
+      // UMD build sets window.Tesseract.
+      const resolveCW = (m) =>
+        (m && typeof m.createWorker === "function" && m.createWorker) ||
+        (m && m.default && typeof m.default.createWorker === "function" && m.default.createWorker) ||
+        (typeof window !== "undefined" && window.Tesseract && window.Tesseract.createWorker) ||
+        null;
+      const CDN_URLS = [
+        "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js",
+        "https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.esm.min.js",
+        "https://esm.sh/tesseract.js@5.1.1",
+      ];
       try {
         log(`Q2: loading OCR to inspect ${stillLegit.length} link image(s)...`);
-        const T = await import("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js");
-        worker = await T.createWorker("eng");
+        let createWorker = null, lastErr = "";
+        for (const url of CDN_URLS) {
+          try {
+            const mod = await import(url);
+            createWorker = resolveCW(mod);
+            if (createWorker) break;
+            lastErr = "createWorker not found in module (keys: " + Object.keys(mod || {}).join(",") + ")";
+          } catch (e) { lastErr = e.message; }
+        }
+        if (!createWorker) throw new Error(lastErr || "no OCR export");
+        worker = await createWorker("eng");
       } catch (e) {
         log(`Q2: OCR unavailable (${e.message}) — lookalike cases left as legit`, "warn");
       }
