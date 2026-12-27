@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "3.0.0";
+  const VERSION = "3.1.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -207,7 +207,7 @@
     log(`Q1: scanning ${ids.length} order ids`);
 
     // Step 2: IDOR — scan orders; find the service account matching vendor_ref
-    let adminOrderId = null, serviceKid = null, logged = false;
+    let adminOrderId = null, serviceKid = null, loggedRaw = false;
     for (const id of ids) {
       const order = await fetchJSON(
         `/burn/orders?id=${id}&session=${encodeURIComponent(session || "")}&${qs}`, {}, 0
@@ -215,12 +215,15 @@
       if (!order) continue;
       session = deepFind(order, "session") || deepFind(order, "session_token") || session;
 
+      // Log the FIRST successful order in full so we can see where staff lives
+      if (!loggedRaw) {
+        log(`Q1: order ${id} keys: ${Object.keys(order).join(", ")}`);
+        log(`Q1: order ${id} raw: ${JSON.stringify(order).substring(0, 600)}`);
+        loggedRaw = true;
+      }
+
       const staff = findStaffArray(order) ||
         (Array.isArray(deepFind(order, "staff")) ? deepFind(order, "staff") : null) || [];
-      if (!logged && staff.length) {
-        log(`Q1: order ${id} staff[0]: ${JSON.stringify(staff[0]).substring(0, 250)}`);
-        logged = true;
-      }
       for (const acct of staff) {
         const ref = acct.vendor_ref || acct.vendorRef || acct.ref;
         if (ref === briefRef) {
@@ -232,7 +235,7 @@
       }
       if (adminOrderId) break;
     }
-    if (!adminOrderId) throw new Error(`Q1: No matching vendor_ref in ${ids.length} orders — see logged staff shape`);
+    if (!adminOrderId) throw new Error(`Q1: No matching vendor_ref in ${ids.length} orders — see logged raw order above`);
 
     // Step 3: Access internal service with kid
     const internal = await fetchJSON(
@@ -291,64 +294,65 @@
       log(`Q2: Inbox response: ${JSON.stringify(inbox).substring(0, 400)}`, "warn");
       throw new Error("Q2: No messages in inbox");
     }
-    log(`Q2: ${messages.length} messages. First: ${JSON.stringify(messages[0]).substring(0, 300)}`);
+    log(`Q2: ${messages.length} messages. First: ${JSON.stringify(messages[0]).substring(0, 400)}`);
+    log(`Q2: indicators = ${JSON.stringify(info.indicators)}`);
+    log(`Q2: answer_format = ${JSON.stringify(info.answer_format)}`);
 
-    // Determine verdict vocabulary from answer_format/indicators when present
-    const fmt = JSON.stringify(info.answer_format || "") + JSON.stringify(info.rules || "");
-    const PHISH = /\bphish\b/i.test(fmt) ? "phish" : "phishing";
-    const LEGIT = /\blegit\b/i.test(fmt) ? "legit" : /\bsafe\b/i.test(fmt) ? "safe" : "legitimate";
+    // Verdict vocabulary from answer_format/rules when present
+    const fmt = JSON.stringify(info.answer_format || "") + JSON.stringify(info.rules || "") +
+                JSON.stringify(info.indicators || "");
+    const PHISH = /"?phish"?/i.test(fmt) ? "phish" : "phishing";
+    const LEGIT = /"?legit"?/i.test(fmt) ? "legit" : /"?safe"?/i.test(fmt) ? "safe" : "legitimate";
+
+    // Extract the domain from a header like: "Amazon" <service@amazon.in>
+    const domainOf = (addr) => {
+      if (!addr) return "";
+      const m = String(addr).match(/<([^>]+)>/);
+      const email = (m ? m[1] : String(addr)).trim().toLowerCase();
+      const at = email.lastIndexOf("@");
+      return at >= 0 ? email.slice(at + 1).replace(/[>\s]/g, "") : "";
+    };
+    const regDomain = (d) => d.split(".").slice(-2).join("."); // crude eTLD+1
 
     const results = [];
     messages.forEach((m, idx) => {
       const i = (m.i !== undefined) ? m.i : (m.id !== undefined ? m.id : idx);
-      const auth = (m.auth || m.authentication || {});
-      const spf = (auth.spf || m.spf || "").toString().toLowerCase();
-      const dkim = (auth.dkim || m.dkim || "").toString().toLowerCase();
-      const dmarc = (auth.dmarc || m.dmarc || "").toString().toLowerCase();
-      const from = (m.from || m.sender || m.from_addr || "").toLowerCase();
-      const replyTo = (m.reply_to || m.replyTo || "").toLowerCase();
-      const display = (m.display_name || m.displayName || m.from_name || "").toLowerCase();
-      const links = m.links || m.urls || [];
-      const text = [m.subject, m.body, m.text, m.html].filter(Boolean).join(" ");
+      const ar = m.authentication_results || m.auth || m.authentication || {};
+      const spf = String(ar.spf ?? m.spf ?? "").toLowerCase();
+      const dkim = String(ar.dkim ?? m.dkim ?? "").toLowerCase();
+      const dmarc = String(ar.dmarc ?? m.dmarc ?? "").toLowerCase();
+
+      const fromDom = domainOf(m.from || m.sender || m.from_addr);
+      const replyDom = domainOf(m.reply_to || m.replyTo);
+      const returnDom = domainOf(m.return_path || m.returnPath);
+      const claimedDom = (m.claimed_brand_domain || m.claimedBrandDomain || "").toLowerCase();
 
       let verdict = LEGIT;
-      let indicator = "clean_auth";
+      let indicator = "clean";
 
-      // 1. Authentication failures (strongest signal)
-      if (spf.includes("fail") || dkim.includes("fail") || dmarc.includes("fail")) {
+      // 1. Explicit auth failure/softfail (strongest signal)
+      if (/fail|softfail|none|temperror|permerror/.test(spf) ||
+          /fail|none/.test(dkim) || /fail|none/.test(dmarc)) {
         verdict = PHISH; indicator = "auth_fail";
       }
-      // 2. Reply-to spoof: reply-to domain != from domain
-      else if (replyTo && from.includes("@") && replyTo.includes("@") &&
-               replyTo.split("@")[1] !== from.split("@")[1]) {
+      // 2. Brand/domain mismatch: the claimed brand domain isn't the sending domain
+      else if (claimedDom && fromDom && regDomain(claimedDom) !== regDomain(fromDom)) {
+        verdict = PHISH; indicator = "display_name_spoof";
+      }
+      // 3. Reply-to / return-path points to a DIFFERENT registrable domain than From
+      else if (replyDom && fromDom && regDomain(replyDom) !== regDomain(fromDom)) {
         verdict = PHISH; indicator = "reply_to_spoof";
       }
-      // 3. Display-name spoof: display name claims a brand not in the from domain
-      else if (display && from.includes("@")) {
-        const brand = display.match(/[a-z]{3,}/)?.[0] || "";
-        const domain = from.split("@")[1] || "";
-        if (brand && !domain.includes(brand) &&
-            /paypal|amazon|apple|microsoft|google|bank|netflix|meta|secure/i.test(display)) {
-          verdict = PHISH; indicator = "display_name_spoof";
-        }
-      }
-
-      // 4. Look-alike / IP / shortener link domains
-      if (verdict === LEGIT) {
-        const linkStr = JSON.stringify(links) + " " + text;
-        if (/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(linkStr) ||
-            /bit\.ly|tinyurl|goo\.gl|t\.co|is\.gd|rb\.gy/i.test(linkStr) ||
-            /xn--|[a-z]+-?secure|verify-|-login|account-/i.test(linkStr) ||
-            /payp[a4]l|amaz0n|micr0soft|g00gle|app1e/i.test(linkStr)) {
-          verdict = PHISH; indicator = "lookalike_link";
-        }
+      else if (returnDom && fromDom && regDomain(returnDom) !== regDomain(fromDom)) {
+        verdict = PHISH; indicator = "return_path_spoof";
       }
 
       results.push({ i, verdict, indicator });
     });
 
     const phishCount = results.filter(r => r.verdict === PHISH).length;
-    log(`Q2: ${results.length} classified (${phishCount} ${PHISH})`, "success");
+    log(`Q2: ${results.length} classified (${phishCount} ${PHISH}, ${results.length - phishCount} ${LEGIT})`, "success");
+    log(`Q2: NOTE — look-alike-link cases shown only as images need manual review`, "warn");
     return results;
   }
 
@@ -466,7 +470,11 @@
         body: JSON.stringify({ quizSign: user.quizSign }),
       }, 1);
       if (result.answer && result.answer.assignment) {
-        log(`Q4: Solved! Objective=${result.answer.objective}`, "success");
+        // Guarantee a reachable model_url (API builds it too, but override to be safe)
+        if (!result.answer.model_url || !/\/q4\/model/.test(result.answer.model_url)) {
+          result.answer.model_url = `${API_BASE}/${encodeURIComponent(user.email)}/q4/model`;
+        }
+        log(`Q4: Solved! Objective=${result.answer.objective}, model=${result.answer.model_url}`, "success");
         return result.answer;
       }
     } catch (e) {

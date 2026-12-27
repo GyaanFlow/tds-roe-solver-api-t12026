@@ -213,11 +213,13 @@ async def solve(request: Request, qid: str, email: str | None = None):
             return JSONResponse(status_code=502, content={"error": f"Solver failed: {e}"})
 
     # For Q4, fill model_url to point at the hosted per-instance model.
+    # Build it with the student email explicitly — the tenant middleware rewrites
+    # the live path (stripping the email), so deriving it from request.url.path
+    # would drop the tenant segment and the grader would get a 400.
     if qid == "q4" and isinstance(result, dict) and isinstance(result.get("answer"), dict):
+        from urllib.parse import quote
         base = _get_base_url(request)
-        path = str(request.url.path)
-        prefix = path.rsplit("/solve/", 1)[0]
-        result["answer"]["model_url"] = f"{base}{prefix}/q4/model"
+        result["answer"]["model_url"] = f"{base}/t3ga8/{quote(student, safe='')}/q4/model"
 
     return {"question": qid, "id": solvers.QUESTIONS[qid]["id"], **result}
 
