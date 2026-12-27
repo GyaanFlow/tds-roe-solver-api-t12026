@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "3.8.0";
+  const VERSION = "3.9.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -426,13 +426,60 @@
       }
       // (return-path divergence is common for legit ESPs — not a scored signal — so ignored.)
 
-      results.push({ i, verdict, indicator });
+      results.push({ i, verdict, indicator, _claimed: claimedDom, _from: fromDom });
     });
 
-    const phishCount = results.filter(r => r.verdict === PHISH).length;
-    log(`Q2: ${results.length} classified (${phishCount} ${PHISH}, ${results.length - phishCount} ${LEGIT})`, "success");
-    log(`Q2: NOTE — look-alike-link cases shown only as images need manual review`, "warn");
-    return results;
+    // ── Lookalike-link detection: OCR the link images (the CV step). Only
+    // re-examine messages still marked LEGIT so we never flip a correct phish.
+    // Free, client-side (Tesseract.js); degrades gracefully if it can't load.
+    const linkTmpl = endpoints.link_image || endpoints.link || endpoints.linkImage || "";
+    const stillLegit = results.filter((r) => r.verdict === LEGIT);
+    if (linkTmpl && stillLegit.length) {
+      let worker = null;
+      try {
+        log(`Q2: loading OCR to inspect ${stillLegit.length} link image(s)...`);
+        const T = await import("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js");
+        worker = await T.createWorker("eng");
+      } catch (e) {
+        log(`Q2: OCR unavailable (${e.message}) — lookalike cases left as legit`, "warn");
+      }
+      if (worker) {
+        const buildLinkUrl = (i) => {
+          let u = String(linkTmpl).replace(/%3C|<\s*/gi, "<").replace("<index>", i).replace("<i>", i).replace("%3E", "");
+          if (!u.includes(i)) u = linkTmpl.replace(/<[^>]*>/, i); // fallback for odd placeholders
+          if (!/^https?:/i.test(u)) u = u.startsWith("/") ? u : "/" + u;
+          return u;
+        };
+        const ocrDomain = async (i) => {
+          try {
+            const blob = await fetch(buildLinkUrl(i)).then((r) => r.blob());
+            const { data: { text } } = await worker.recognize(blob);
+            const clean = String(text).toLowerCase().replace(/[\s|]+/g, "");
+            const m = clean.match(/(?:https?:\/\/)?((?:[a-z0-9][a-z0-9\-]*\.)+[a-z]{2,})/);
+            return m ? m[1].replace(/\.$/, "") : "";
+          } catch (e) { return ""; }
+        };
+        for (const r of stillLegit) {
+          const dom = await ocrDomain(r.i);
+          if (!dom) continue;
+          const brand = r._claimed || r._from;
+          // Lookalike = link's registrable domain differs from the brand's.
+          if (brand && regDomain(dom) !== regDomain(brand) && regDomain(dom) !== regDomain(r._from || "")) {
+            r.verdict = PHISH; r.indicator = I_LOOKALIKE;
+            log(`Q2: i=${r.i} lookalike link "${dom}" vs brand "${brand}" → phish`, "success");
+          } else {
+            log(`Q2: i=${r.i} link "${dom}" matches brand — legit`);
+          }
+        }
+        try { await worker.terminate(); } catch (e) {}
+      }
+    }
+
+    // Strip internal fields before returning.
+    const out = results.map(({ i, verdict, indicator }) => ({ i, verdict, indicator }));
+    const phishCount = out.filter(r => r.verdict === PHISH).length;
+    log(`Q2: ${out.length} classified (${phishCount} ${PHISH}, ${out.length - phishCount} ${LEGIT})`, "success");
+    return out;
   }
 
   // ─── Q3: Deep Research — walk memo chain ───
