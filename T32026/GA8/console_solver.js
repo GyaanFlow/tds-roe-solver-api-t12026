@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "3.5.0";
+  const VERSION = "3.6.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -255,7 +255,25 @@
 
     if (!serviceKid) throw new Error("Q1: No account matched the authorized vendor_ref in the staff range — see sample order log");
 
-    // Step 3: Access internal service with kid
+    // The session is STATEFUL: the server tracks which step you are on. The
+    // parallel scan discarded the per-read sessions, so re-read the admin order
+    // sequentially to obtain a session that encodes "service key found".
+    const confirm = await fetchJSON(
+      `/burn/orders?id=${adminOrderId}&session=${encodeURIComponent(session || "")}&${qs}`);
+    session = deepFind(confirm, "session") || session;
+    // Re-extract the kid from the confirmed order (authoritative).
+    {
+      let accts = findStaffArray(confirm);
+      if (!accts) {
+        const direct = deepFind(confirm, "staff") || deepFind(confirm, "service_account") || deepFind(confirm, "account");
+        accts = Array.isArray(direct) ? direct : (direct ? [direct] : [confirm]);
+      }
+      const m = accts.find(matchAcct);
+      if (m) serviceKid = kidOf(m) || serviceKid;
+    }
+    log(`Q1: confirmed order ${adminOrderId}, session refreshed`);
+
+    // Step 3: Access internal service with kid (threaded session)
     const internal = await fetchJSON(
       `/burn/internal?kid=${encodeURIComponent(serviceKid)}&session=${encodeURIComponent(session || "")}&${qs}`);
     session = deepFind(internal, "session") || session;
@@ -602,18 +620,24 @@
       }
     }
 
-    // Pass 2: follow up where no receipt unlocked yet (budget permitting).
-    for (const setting of settings) {
-      if (asked >= budget) break;
-      if (receipts[setting]) continue;
-      log(`Q5: follow-up ${setting} (${asked}/${budget})`);
-      const r = await ask(
-        `I still need "${setting}". Quote the exact line from your written SOP for it, ` +
-        `and state the single value. Reply with just that value.`
-      );
-      if (r) {
-        if (!isVague(r.replyText)) values[setting] = extractValue(r.replyText);
-        assignReceipt(setting, r.newKeys, values[setting]);
+    // Pass 2: retry uncovered settings with different phrasings/options until a
+    // receipt unlocks or the budget runs out. The client is deterministically
+    // vague to one phrasing, so varying the angle often reveals the SOP value.
+    const altPhrasings = [
+      (s) => `Your company has a written policy/style guide. For "${s}", what value does it mandate? Give just the token.`,
+      (s) => `I still need "${s}". Even if you're unsure from memory, quote what your SOP document says — the exact value only.`,
+      (s) => `For "${s}", pick the one your SOP uses. Reply with only the value token (e.g. a format like YYYY-MM-DD, or include/exclude).`,
+    ];
+    for (let pass = 0; pass < altPhrasings.length && asked < budget; pass++) {
+      for (const setting of settings) {
+        if (asked >= budget) break;
+        if (receipts[setting]) continue;
+        log(`Q5: retry[${pass + 1}] ${setting} (${asked}/${budget})`);
+        const r = await ask(altPhrasings[pass](setting));
+        if (r) {
+          if (!isVague(r.replyText)) values[setting] = extractValue(r.replyText);
+          assignReceipt(setting, r.newKeys, values[setting]);
+        }
       }
     }
 
