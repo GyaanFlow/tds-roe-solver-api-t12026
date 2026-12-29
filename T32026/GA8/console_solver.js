@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "4.3.0";
+  const VERSION = "4.3.1";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -455,24 +455,31 @@
     const at = String(address || "").lastIndexOf("@");
     return at >= 0 ? String(address).slice(at + 1).toLowerCase() : "";
   }
-  function classifyPhishEmail(email, linkDomain) {
-    const auth = email.authentication_results || email.auth || {};
-    const from = parseMailbox(email.from || email.sender);
+  // Registrable domain ("mail.amazon.in" -> "amazon.in") so a legit same-brand
+  // subdomain on From / Reply-To is not mistaken for a mismatch.
+  function regDomainOf(d) {
+    const p = String(d || "").toLowerCase().split(".");
+    return p.length >= 2 ? p.slice(-2).join(".") : (p[0] || "");
+  }
+  // Header-only classification (proven logic, registrable-domain compares). The
+  // lookalike-link signal is layered on separately in solveQ2 using the decoded
+  // link-image domain vs the email's own claimed_brand_domain.
+  function classifyPhishHeaders(email) {
+    const auth = email.authentication_results || email.auth || email.authentication || {};
+    const from = parseMailbox(email.from || email.sender || email.from_addr);
     const fromDomain = mailboxDomain(from.address);
     const replyDomain = mailboxDomain(parseMailbox(email.reply_to || email.replyTo).address);
     const claimedDomain = String(email.claimed_brand_domain || email.claimedBrandDomain || "").toLowerCase();
-    const claimedBrand = String(email.claimed_brand || email.claimedBrand || "").toLowerCase();
     const dmarc = String(auth.dmarc ?? email.dmarc ?? "").toLowerCase();
     const spf = String(auth.spf ?? email.spf ?? "").toLowerCase();
-    // Lookalike link FIRST — but only when we actually decoded a domain AND the
-    // email declares a claimed domain. A blank/garbled OCR never forces a flip.
-    if (linkDomain && claimedDomain && linkDomain !== claimedDomain)
-      return { verdict: "phish", indicator: "lookalike_link" };
+    const dkim = String(auth.dkim ?? email.dkim ?? "").toLowerCase();
     if (/fail/.test(dmarc)) return { verdict: "phish", indicator: "dmarc_fail" };
-    if (/softfail|soft/.test(spf) || /\bfail\b/.test(spf)) return { verdict: "phish", indicator: "spf_softfail" };
-    if (claimedBrand && from.display.toLowerCase().includes(claimedBrand) && fromDomain !== claimedDomain)
+    if (/softfail|soft/.test(spf) || /\bfail\b/.test(spf) || /\bfail\b/.test(dkim))
+      return { verdict: "phish", indicator: "spf_softfail" };
+    if (claimedDomain && fromDomain && regDomainOf(claimedDomain) !== regDomainOf(fromDomain))
       return { verdict: "phish", indicator: "display_name_spoof" };
-    if (replyDomain && replyDomain !== fromDomain) return { verdict: "phish", indicator: "reply_to_mismatch" };
+    if (replyDomain && fromDomain && regDomainOf(replyDomain) !== regDomainOf(fromDomain))
+      return { verdict: "phish", indicator: "reply_to_mismatch" };
     return { verdict: "legit", indicator: "legitimate" };
   }
 
@@ -569,7 +576,18 @@
 
     const out = messages.map((m, idx) => {
       const i = idOf(m, idx);
-      const c = classifyPhishEmail(m, linkDomains.get(i) || "");
+      let c = classifyPhishHeaders(m);
+      // Layer the lookalike signal only on emails the headers call legit: a true
+      // lookalike passes auth and matches From, but its link domain differs from
+      // the claimed brand domain. Blank/garbled OCR (dom="") never forces a flip.
+      if (c.verdict === "legit") {
+        const dom = linkDomains.get(i) || "";
+        const claimed = String(m.claimed_brand_domain || m.claimedBrandDomain || "").toLowerCase();
+        if (dom && claimed && dom !== claimed) {
+          c = { verdict: "phish", indicator: "lookalike_link" };
+          log(`Q2: i=${i} lookalike link "${dom}" vs claimed "${claimed}" → phish`, "success");
+        }
+      }
       return { i, verdict: VERD[c.verdict] || c.verdict, indicator: TOK[c.indicator] || c.indicator };
     });
     const phishCount = out.filter((r) => r.verdict === PHISH).length;
