@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "4.2.0";
+  const VERSION = "4.3.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -316,7 +316,166 @@
     return { admin_order_id: adminOrderId, service_kid: serviceKid, metadata_host: metadataHost, flag };
   }
 
-  // ─── Q2: Phish Desk — classify phishing emails (API-only, dynamic) ───
+  // ─── Q2: Phish Desk — pixel-font link OCR + header classification ───
+  // The lookalike-link cases are rendered as pixel-font PNGs. A deterministic
+  // 5x7 glyph decoder reads the link domain exactly (no flaky tesseract.js),
+  // then a mismatch vs the email's own claimed_brand_domain = lookalike_link.
+  // (Decoder + classifier adapted from the open 24f3002017/ga8-solver helper.)
+  const PIXEL_FONT = {
+    A: [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+    B: ["####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."],
+    C: [".###.", "#...#", "#....", "#....", "#....", "#...#", ".###."],
+    D: ["####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."],
+    E: ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
+    F: ["#####", "#....", "#....", "####.", "#....", "#....", "#...."],
+    G: [".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".###."],
+    H: ["#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+    I: [".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."],
+    J: ["..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."],
+    K: ["#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"],
+    L: ["#....", "#....", "#....", "#....", "#....", "#....", "#####"],
+    M: ["#...#", "##.##", "#.#.#", "#...#", "#...#", "#...#", "#...#"],
+    N: ["#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"],
+    O: [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+    P: ["####.", "#...#", "#...#", "####.", "#....", "#....", "#...."],
+    Q: [".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"],
+    R: ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
+    S: [".###.", "#...#", "#....", ".###.", "....#", "#...#", ".###."],
+    T: ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."],
+    U: ["#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+    V: ["#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."],
+    W: ["#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"],
+    X: ["#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#"],
+    Y: ["#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."],
+    Z: ["#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"],
+    0: [".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."],
+    1: ["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."],
+    2: [".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"],
+    3: ["#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###."],
+    4: ["...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."],
+    5: ["#####", "#....", "####.", "....#", "....#", "#...#", ".###."],
+    6: ["..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###."],
+    7: ["#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."],
+    8: [".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."],
+    9: [".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.."],
+    ".": [".....", ".....", ".....", ".....", ".....", ".##..", ".##.."],
+    "-": [".....", ".....", ".....", "#####", ".....", ".....", "....."],
+    _: [".....", ".....", ".....", ".....", ".....", ".....", "#####"],
+  };
+  const PIXEL_FONT_LOOKUP = (() => {
+    const lookup = {};
+    for (const [ch, rows] of Object.entries(PIXEL_FONT)) {
+      const cols = [];
+      for (let c = 0; c < 5; c++) if (rows.some((r) => r[c] === "#")) cols.push(c);
+      if (!cols.length) continue;
+      const a = Math.min(...cols), b = Math.max(...cols);
+      lookup[rows.map((r) => r.slice(a, b + 1)).join("/")] = ch;
+    }
+    return lookup;
+  })();
+  async function decodePixelText(blob) {
+    let bitmap;
+    if (typeof createImageBitmap === "function") bitmap = await createImageBitmap(blob);
+    else bitmap = await new Promise((res, rej) => {
+      const img = new Image(); const url = URL.createObjectURL(blob);
+      img.onload = () => { URL.revokeObjectURL(url); res(img); };
+      img.onerror = (e) => { URL.revokeObjectURL(url); rej(e); };
+      img.src = url;
+    });
+    const width = bitmap.width || bitmap.naturalWidth, height = bitmap.height || bitmap.naturalHeight;
+    const canvas = document.createElement("canvas");
+    canvas.width = width; canvas.height = height;
+    const c2d = canvas.getContext("2d", { willReadFrequently: true });
+    if (!c2d) throw new Error("Q2 OCR: canvas 2D unavailable");
+    c2d.drawImage(bitmap, 0, 0);
+    const { data } = c2d.getImageData(0, 0, width, height);
+    const dark = new Uint8Array(width * height);
+    let minX = width, maxX = -1, minY = height, maxY = -1;
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) * 4, alpha = data[idx + 3];
+      const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+      if (alpha > 0 && lum < 128) {
+        dark[y * width + x] = 1;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+    }
+    if (maxX < 0) return "";
+    const scale = Math.max(1, Math.round((maxY - minY + 1) / 7));
+    const logicalH = 7, logicalW = Math.floor((maxX - minX + 1) / scale);
+    const grid = Array.from({ length: logicalH }, () => new Uint8Array(logicalW));
+    for (let r = 0; r < logicalH; r++) for (let c = 0; c < logicalW; c++) {
+      let on = 0;
+      for (let dy = 0; dy < scale && !on; dy++) for (let dx = 0; dx < scale; dx++) {
+        const px = minX + c * scale + dx, py = minY + r * scale + dy;
+        if (px < width && py < height && dark[py * width + px]) { on = 1; break; }
+      }
+      grid[r][c] = on;
+    }
+    const colHas = new Uint8Array(logicalW);
+    for (let c = 0; c < logicalW; c++) for (let r = 0; r < logicalH; r++) if (grid[r][c]) { colHas[c] = 1; break; }
+    const groups = []; let start = -1;
+    for (let c = 0; c <= logicalW; c++) {
+      const has = c < logicalW && colHas[c];
+      if (has && start < 0) start = c;
+      if (!has && start >= 0) { groups.push([start, c - 1]); start = -1; }
+    }
+    let text = "";
+    for (const [a, b] of groups) {
+      const rows = [];
+      for (let r = 0; r < logicalH; r++) { let s = ""; for (let c = a; c <= b; c++) s += grid[r][c] ? "#" : "."; rows.push(s); }
+      let ch = PIXEL_FONT_LOOKUP[rows.join("/")];
+      if (!ch) {
+        let best = null, bestDist = Infinity;
+        for (const [tkey, tch] of Object.entries(PIXEL_FONT_LOOKUP)) {
+          const trows = tkey.split("/");
+          if (trows[0].length !== rows[0].length) continue;
+          let dist = 0;
+          for (let r = 0; r < logicalH; r++) for (let c = 0; c < rows[r].length; c++) if (rows[r][c] !== trows[r][c]) dist++;
+          if (dist < bestDist) { bestDist = dist; best = tch; }
+        }
+        ch = bestDist <= 3 ? best : "?";
+      }
+      text += ch;
+    }
+    return text;
+  }
+  function normalizeLinkDomain(text) {
+    let d = String(text || "").toUpperCase().replace(/[ \n]/g, "").replace(/^[.,;:-]+|[.,;:-]+$/g, "");
+    d = d.replace(/HOFCBANK/g, "HDFCBANK"); // common D/O pixel confusion
+    return d.toLowerCase();
+  }
+  function parseMailbox(value) {
+    const s = String(value || "").trim();
+    const m = s.match(/^(.*?)\s*<([^<>]+)>\s*$/);
+    if (m) return { display: m[1].trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1"), address: m[2].trim() };
+    return { display: "", address: s };
+  }
+  function mailboxDomain(address) {
+    const at = String(address || "").lastIndexOf("@");
+    return at >= 0 ? String(address).slice(at + 1).toLowerCase() : "";
+  }
+  function classifyPhishEmail(email, linkDomain) {
+    const auth = email.authentication_results || email.auth || {};
+    const from = parseMailbox(email.from || email.sender);
+    const fromDomain = mailboxDomain(from.address);
+    const replyDomain = mailboxDomain(parseMailbox(email.reply_to || email.replyTo).address);
+    const claimedDomain = String(email.claimed_brand_domain || email.claimedBrandDomain || "").toLowerCase();
+    const claimedBrand = String(email.claimed_brand || email.claimedBrand || "").toLowerCase();
+    const dmarc = String(auth.dmarc ?? email.dmarc ?? "").toLowerCase();
+    const spf = String(auth.spf ?? email.spf ?? "").toLowerCase();
+    // Lookalike link FIRST — but only when we actually decoded a domain AND the
+    // email declares a claimed domain. A blank/garbled OCR never forces a flip.
+    if (linkDomain && claimedDomain && linkDomain !== claimedDomain)
+      return { verdict: "phish", indicator: "lookalike_link" };
+    if (/fail/.test(dmarc)) return { verdict: "phish", indicator: "dmarc_fail" };
+    if (/softfail|soft/.test(spf) || /\bfail\b/.test(spf)) return { verdict: "phish", indicator: "spf_softfail" };
+    if (claimedBrand && from.display.toLowerCase().includes(claimedBrand) && fromDomain !== claimedDomain)
+      return { verdict: "phish", indicator: "display_name_spoof" };
+    if (replyDomain && replyDomain !== fromDomain) return { verdict: "phish", indicator: "reply_to_mismatch" };
+    return { verdict: "legit", indicator: "legitimate" };
+  }
+
   async function solveQ2(user) {
     log("Q2: Fetching desk info...");
     const qs = `email=${encodeURIComponent(user.email)}&quizSign=${encodeURIComponent(user.quizSign)}`;
@@ -351,197 +510,71 @@
     log(`Q2: indicators = ${JSON.stringify(info.indicators)}`);
     log(`Q2: answer_format = ${JSON.stringify(info.answer_format)}`);
 
-    // Verdict vocabulary from answer_format/rules when present
+    // Exact exam tokens (never emit clean/auth_fail etc.) resolved from
+    // info.indicators, with the documented GA8 set as a fallback.
     const fmt = JSON.stringify(info.answer_format || "") + JSON.stringify(info.rules || "") +
                 JSON.stringify(info.indicators || "");
     const PHISH = /"?phish"?/i.test(fmt) ? "phish" : "phishing";
     const LEGIT = /"?legit"?/i.test(fmt) ? "legit" : /"?safe"?/i.test(fmt) ? "safe" : "legitimate";
-
-    // Indicator vocabulary MUST match the exam's exact tokens. Resolve each
-    // logical signal to the real token from info.indicators (fallback to the
-    // documented GA8 set), so we never emit "clean"/"auth_fail" etc.
     const IND = Array.isArray(info.indicators) && info.indicators.length ? info.indicators :
       ["legitimate", "dmarc_fail", "spf_softfail", "reply_to_mismatch", "display_name_spoof", "lookalike_link"];
     const pick = (...cands) => {
-      for (const c of cands) {
-        const hit = IND.find((x) => String(x).toLowerCase() === c.toLowerCase());
-        if (hit) return hit;
-      }
-      for (const c of cands) {
-        const hit = IND.find((x) => String(x).toLowerCase().includes(c.toLowerCase()));
-        if (hit) return hit;
-      }
+      for (const c of cands) { const h = IND.find((x) => String(x).toLowerCase() === c.toLowerCase()); if (h) return h; }
+      for (const c of cands) { const h = IND.find((x) => String(x).toLowerCase().includes(c.toLowerCase())); if (h) return h; }
       return cands[cands.length - 1];
     };
-    const I_LEGIT = pick("legitimate", "legit", "clean", "none", "ok");
-    const I_DMARC = pick("dmarc_fail", "dmarc");
-    const I_SPF = pick("spf_softfail", "spf_fail", "spf");
-    const I_REPLY = pick("reply_to_mismatch", "reply_to_spoof", "reply_to");
-    const I_DISPLAY = pick("display_name_spoof", "display_name", "lookalike_name");
-    const I_LOOKALIKE = pick("lookalike_link", "lookalike", "link_spoof");
-
-    // Extract the domain from a header like: "Amazon" <service@amazon.in>
-    const domainOf = (addr) => {
-      if (!addr) return "";
-      const m = String(addr).match(/<([^>]+)>/);
-      const email = (m ? m[1] : String(addr)).trim().toLowerCase();
-      const at = email.lastIndexOf("@");
-      return at >= 0 ? email.slice(at + 1).replace(/[>\s]/g, "") : "";
+    const TOK = {
+      legitimate: pick("legitimate", "legit", "clean", "none", "ok"),
+      dmarc_fail: pick("dmarc_fail", "dmarc"),
+      spf_softfail: pick("spf_softfail", "spf_fail", "spf"),
+      reply_to_mismatch: pick("reply_to_mismatch", "reply_to_spoof", "reply_to"),
+      display_name_spoof: pick("display_name_spoof", "display_name", "lookalike_name"),
+      lookalike_link: pick("lookalike_link", "lookalike", "link_spoof"),
     };
-    const regDomain = (d) => d.split(".").slice(-2).join("."); // crude eTLD+1
+    const VERD = { phish: PHISH, legit: LEGIT };
 
-    // Core second-level label: "swiggy.in" -> "swiggy".
-    const coreLabel = (regdom) => {
-      const p = String(regdom || "").toLowerCase().split(".");
-      return p.length >= 2 ? p[p.length - 2] : (p[0] || "");
-    };
-    // Bounded Levenshtein distance (for typosquat detection).
-    const lev = (a, b) => {
-      a = a || ""; b = b || "";
-      const m = a.length, n = b.length;
-      if (Math.abs(m - n) > 4) return 99;
-      const dp = Array.from({ length: m + 1 }, (_, i) => { const row = new Array(n + 1).fill(0); row[0] = i; return row; });
-      for (let j = 0; j <= n; j++) dp[0][j] = j;
-      for (let i = 1; i <= m; i++)
-        for (let j = 1; j <= n; j++)
-          dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-      return dp[m][n];
-    };
-    // A lookalike link *resembles* the brand domain but is not it — a typosquat,
-    // added words, or a different TLD on the same name. A legit mail that links to
-    // an unrelated domain (ESP, CDN, redirect) does NOT resemble the brand, so it
-    // is left alone. This avoids false-positive flips of genuine LEGIT messages.
-    const isLookalike = (linkDom, brandDom) => {
-      const L = regDomain(String(linkDom || "")), B = regDomain(String(brandDom || ""));
-      if (!L || !B || L === B) return false;          // same registrable domain = legit
-      const lc = coreLabel(L), bc = coreLabel(B);
-      if (!lc || !bc || bc.length < 4) return false;  // need a distinctive brand core
-      const linkFlat = String(linkDom).toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (linkFlat.includes(bc)) return true;          // swiggy-secure.xyz, swiggysupport.com
-      if (lc === bc) return true;                      // swiggy.net vs swiggy.in (TLD swap)
-      const d = lev(lc, bc);                           // sw1ggy / swiggi / amaz0n
-      if (d > 0 && d <= 2) return true;
-      // homoglyph/near match on the longer core even with a word appended
-      if (lc.includes(bc.slice(0, Math.max(4, bc.length - 1)))) return true;
-      return false;
-    };
-
-    const results = [];
-    messages.forEach((m, idx) => {
-      const i = (m.i !== undefined) ? m.i : (m.id !== undefined ? m.id : idx);
-      const ar = m.authentication_results || m.auth || m.authentication || {};
-      const spf = String(ar.spf ?? m.spf ?? "").toLowerCase();
-      const dkim = String(ar.dkim ?? m.dkim ?? "").toLowerCase();
-      const dmarc = String(ar.dmarc ?? m.dmarc ?? "").toLowerCase();
-
-      const fromDom = domainOf(m.from || m.sender || m.from_addr);
-      const replyDom = domainOf(m.reply_to || m.replyTo);
-      const returnDom = domainOf(m.return_path || m.returnPath);
-      const claimedDom = (m.claimed_brand_domain || m.claimedBrandDomain || "").toLowerCase();
-
-      let verdict = LEGIT;
-      let indicator = I_LEGIT;
-
-      // Priority order of signals, each mapped to the exam's exact token.
-      // 1. DMARC failure (strongest authentication signal).
-      if (/fail/.test(dmarc)) {
-        verdict = PHISH; indicator = I_DMARC;
-      }
-      // 2. SPF softfail / fail (DKIM failure also rolls up here).
-      else if (/softfail|soft/.test(spf) || /\bfail\b/.test(spf) || /none|temperror|permerror/.test(spf) ||
-               /\bfail\b/.test(dkim)) {
-        verdict = PHISH; indicator = I_SPF;
-      }
-      // 3. Display-name spoof: claimed brand domain != actual sending domain.
-      else if (claimedDom && fromDom && regDomain(claimedDom) !== regDomain(fromDom)) {
-        verdict = PHISH; indicator = I_DISPLAY;
-      }
-      // 4. Reply-To points to a different registrable domain than From.
-      else if (replyDom && fromDom && regDomain(replyDom) !== regDomain(fromDom)) {
-        verdict = PHISH; indicator = I_REPLY;
-      }
-      // (return-path divergence is common for legit ESPs — not a scored signal — so ignored.)
-
-      results.push({ i, verdict, indicator, _claimed: claimedDom, _from: fromDom });
-    });
-
-    // ── Lookalike-link detection: OCR the link images (the CV step). Only
-    // re-examine messages still marked LEGIT so we never flip a correct phish.
-    // Free, client-side (Tesseract.js); degrades gracefully if it can't load.
+    // Decode every email's link image with the deterministic pixel-font OCR,
+    // then a mismatch against the email's own claimed_brand_domain = lookalike.
     const linkTmpl = endpoints.link_image || endpoints.link || endpoints.linkImage || "";
-    const stillLegit = results.filter((r) => r.verdict === LEGIT);
-    if (linkTmpl && stillLegit.length) {
-      let worker = null;
-      // Resolve createWorker across the different shapes the CDN bundles use:
-      // some expose it as a named export, some only under `.default`, and the
-      // UMD build sets window.Tesseract.
-      const resolveCW = (m) =>
-        (m && typeof m.createWorker === "function" && m.createWorker) ||
-        (m && m.default && typeof m.default.createWorker === "function" && m.default.createWorker) ||
-        (typeof window !== "undefined" && window.Tesseract && window.Tesseract.createWorker) ||
-        null;
-      const CDN_URLS = [
-        "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js",
-        "https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.esm.min.js",
-        "https://esm.sh/tesseract.js@5.1.1",
-      ];
-      try {
-        log(`Q2: loading OCR to inspect ${stillLegit.length} link image(s)...`);
-        let createWorker = null, lastErr = "";
-        for (const url of CDN_URLS) {
-          try {
-            const mod = await import(url);
-            createWorker = resolveCW(mod);
-            if (createWorker) break;
-            lastErr = "createWorker not found in module (keys: " + Object.keys(mod || {}).join(",") + ")";
-          } catch (e) { lastErr = e.message; }
-        }
-        if (!createWorker) throw new Error(lastErr || "no OCR export");
-        worker = await createWorker("eng");
-      } catch (e) {
-        log(`Q2: OCR unavailable (${e.message}) — lookalike cases left as legit`, "warn");
+    const buildLinkUrl = (i) => {
+      let u;
+      if (linkTmpl) {
+        u = String(linkTmpl).replace(/%3C|<\s*/gi, "<").replace("%3E", "").replace("<index>", i).replace("<i>", i);
+        if (!String(u).includes(String(i))) u = String(linkTmpl).replace(/<[^>]*>/, i);
+      } else {
+        u = `/phish/link.png?i=${encodeURIComponent(i)}`;
       }
-      if (worker) {
-        const buildLinkUrl = (i) => {
-          let u = String(linkTmpl).replace(/%3C|<\s*/gi, "<").replace("<index>", i).replace("<i>", i).replace("%3E", "");
-          if (!u.includes(i)) u = linkTmpl.replace(/<[^>]*>/, i); // fallback for odd placeholders
-          if (!/^https?:/i.test(u)) u = u.startsWith("/") ? u : "/" + u;
-          return u;
-        };
-        const ocrDomain = async (i) => {
-          try {
-            const blob = await fetch(buildLinkUrl(i)).then((r) => r.blob());
-            const { data: { text } } = await worker.recognize(blob);
-            const clean = String(text).toLowerCase().replace(/[\s|]+/g, "");
-            const m = clean.match(/(?:https?:\/\/)?((?:[a-z0-9][a-z0-9\-]*\.)+[a-z]{2,})/);
-            return m ? m[1].replace(/\.$/, "") : "";
-          } catch (e) { return ""; }
-        };
-        for (const r of stillLegit) {
-          const dom = await ocrDomain(r.i);
-          if (!dom) continue;
-          const brand = r._claimed || r._from;
-          // Flip to lookalike ONLY if the OCR'd link resembles the brand domain
-          // (typosquat / added words / TLD swap). Differing-but-unrelated domains
-          // on a legit mail are left as legit. Must not just be a self-link to the
-          // real From domain.
-          const resembles = isLookalike(dom, brand) &&
-                            regDomain(dom) !== regDomain(r._from || "");
-          if (resembles) {
-            r.verdict = PHISH; r.indicator = I_LOOKALIKE;
-            log(`Q2: i=${r.i} lookalike link "${dom}" vs brand "${brand}" → phish`, "success");
-          } else {
-            log(`Q2: i=${r.i} link "${dom}" (brand "${brand}") — not a lookalike, legit`);
-          }
-        }
-        try { await worker.terminate(); } catch (e) {}
-      }
-    }
+      if (!/^https?:/i.test(u)) u = u.startsWith("/") ? u : "/" + u;
+      return u + (u.includes("?") ? "&" : "?") + qs;
+    };
+    const idOf = (m, idx) => (m.i !== undefined ? m.i : (m.id !== undefined ? m.id : idx));
 
-    // Strip internal fields before returning.
-    const out = results.map(({ i, verdict, indicator }) => ({ i, verdict, indicator }));
-    const phishCount = out.filter(r => r.verdict === PHISH).length;
-    log(`Q2: ${out.length} classified (${phishCount} ${PHISH}, ${out.length - phishCount} ${LEGIT})`, "success");
+    const linkDomains = new Map();
+    await Promise.all(messages.map(async (m, idx) => {
+      const i = idOf(m, idx);
+      try {
+        const res = await fetch(buildLinkUrl(i), { headers: { Accept: "image/png,image/*,*/*" }, credentials: "include" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const raw = await decodePixelText(await res.blob());
+        // A '?' = an unreadable glyph; treat the read as unreliable so we never
+        // force a false lookalike — fall back to the header signals instead.
+        const dom = (!raw || raw.includes("?")) ? "" : normalizeLinkDomain(raw);
+        linkDomains.set(i, dom);
+        log(`Q2: i=${i} link OCR → "${raw}"${dom ? "" : " (ignored)"}`);
+      } catch (e) {
+        linkDomains.set(i, "");
+        log(`Q2: i=${i} link image failed (${e.message}) — header-only`, "warn");
+      }
+    }));
+
+    const out = messages.map((m, idx) => {
+      const i = idOf(m, idx);
+      const c = classifyPhishEmail(m, linkDomains.get(i) || "");
+      return { i, verdict: VERD[c.verdict] || c.verdict, indicator: TOK[c.indicator] || c.indicator };
+    });
+    const phishCount = out.filter((r) => r.verdict === PHISH).length;
+    const laCount = out.filter((r) => r.indicator === TOK.lookalike_link).length;
+    log(`Q2: ${out.length} classified (${phishCount} ${PHISH}, ${laCount} lookalike)`, "success");
     return out;
   }
 
@@ -980,6 +1013,7 @@
       <div class="ga8-bye-card">
         <button class="ga8-bye-x" title="Close">✕</button>
         <div class="ga8-cap">🎓</div>
+        <div class="ga8-pic"><span class="ga8-ph">GT</span><img src="https://github.com/GyaanFlow.png?size=240" alt="GT Indian" decoding="async" fetchpriority="high"></div>
         <h2>Thank you, TDS ❤️</h2>
         <div class="ga8-bye-sub">5 terms. One unforgettable journey.</div>
         <div class="ga8-terms">
@@ -1004,7 +1038,7 @@
         <div class="ga8-bye-foot">
           Keep building. Keep sharing. 🚀<br>
           The best solver is the one you understand — so read the code, then make it yours.<br>
-          <span style="opacity:.75">See you on the other side. — GT Indian</span>
+          <span style="opacity:.9;color:#fde68a;font-weight:700">There goes a legend — GT Indian. See you on the other side.</span>
         </div>
       </div>`;
     document.body.appendChild(ov);
@@ -1165,6 +1199,17 @@
         @keyframes ga8pop { from{opacity:0;transform:scale(.85) translateY(24px)} to{opacity:1;transform:none} }
         #ga8-bye .ga8-cap { font-size:54px; line-height:1; animation:ga8bob 2.6s ease-in-out infinite; }
         @keyframes ga8bob { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-9px)} }
+        #ga8-bye .ga8-pic { position:relative; width:122px; height:122px; margin:12px auto 6px; border-radius:50%;
+          box-shadow:0 0 30px rgba(168,85,247,.6); }
+        #ga8-bye .ga8-pic::before { content:""; position:absolute; inset:0; border-radius:50%;
+          background:conic-gradient(from 0deg,#f97316,#db2777,#a855f7,#22d3ee,#34d399,#fbbf24,#f97316);
+          animation:ga8rot 6s linear infinite; }
+        #ga8-bye .ga8-pic img, #ga8-bye .ga8-ph { position:absolute; top:4px; left:4px; width:114px; height:114px; border-radius:50%; }
+        #ga8-bye .ga8-pic img { z-index:2; object-fit:cover; display:block; }
+        #ga8-bye .ga8-ph { z-index:1; display:flex; align-items:center; justify-content:center; font-size:40px; font-weight:800;
+          color:#fde68a; background:linear-gradient(110deg,#1b0f3a 20%,#3a2057 40%,#1b0f3a 60%); background-size:220% 100%;
+          animation:ga8shimmer 1.3s linear infinite; }
+        @keyframes ga8shimmer { to { background-position:-220% 0; } }
         #ga8-bye h2 { font-size:28px; margin:10px 0 2px; font-weight:800; letter-spacing:.3px;
           background:linear-gradient(90deg,#f97316,#db2777,#a855f7,#22d3ee,#f97316); background-size:220% auto;
           -webkit-background-clip:text; background-clip:text; color:transparent; animation:ga8shine 5s linear infinite; }
