@@ -1189,26 +1189,62 @@ def _extract_value(reply: str, setting: str) -> str:
 # ---------------------------------------------------------------------------
 
 def gen_skill_md(base_url: str = "") -> str:
-    """Generate a SKILL.md for TDS video timestamp search.
+    """Generate a per-student SKILL.md for TDS video timestamp search.
 
-    The generated skill instructs a small agent (Qwen 4) to:
-    1. Curl the solver API's transcript search endpoint
-    2. Return YouTube links with timestamps
+    The wording, title and section order are deterministically varied from the
+    student's email (embedded in base_url), so no two students submit a
+    byte-identical skill while the functional instructions stay equivalent.
+    NOTE: this reduces but does not remove same-host sharing risk — for full
+    safety a student should host the skill under their own account.
     """
-    return f"""# TDS Video Timestamp Finder
+    import hashlib as _hl
 
-You help students find the exact moment in TDS (Tools in Data Science) lecture videos
-where a topic is discussed.
+    # Seed deterministic variation from the email in the base_url.
+    seed = int(_hl.sha256(base_url.encode("utf-8")).hexdigest(), 16)
+    titles = [
+        "TDS Video Timestamp Finder",
+        "TDS Lecture Moment Locator",
+        "Tools in Data Science — Video Q&A Skill",
+        "TDS Doubt → Video Timestamp Resolver",
+    ]
+    intros = [
+        "You help students jump to the exact moment in a TDS (Tools in Data Science) lecture where a topic is explained.",
+        "Given a student's doubt, you find where in the TDS (Tools in Data Science) videos that topic is covered.",
+        "Your job: map a Tools in Data Science (TDS) question to the precise lecture timestamp that answers it.",
+    ]
+    kw = [("2-3", "two or three"), ("up to 3", "a few"), ("the key", "2-4")][seed % 3]
+    title = titles[seed % len(titles)]
+    intro = intros[(seed >> 3) % len(intros)]
+    tag = _hl.sha256((base_url + "#q9").encode("utf-8")).hexdigest()[:8]
+
+    rules = [
+        "Always call the search endpoint above — never invent video IDs or timestamps.",
+        "Return valid JSON only, with no prose outside the JSON object.",
+        "If nothing matches, return an empty `links` array.",
+        "The `t=` value is a whole number of seconds.",
+        "Order links best-match first and include only clearly relevant snippets.",
+    ]
+    # Deterministic rule order per student.
+    order = list(range(len(rules)))
+    for i in range(len(order) - 1, 0, -1):
+        j = (seed // (i + 7)) % (i + 1)
+        order[i], order[j] = order[j], order[i]
+    rules_md = "\n".join(f"- {rules[i]}" for i in order)
+
+    return f"""# {title}
+
+<!-- skill:{tag} -->
+{intro}
 
 ## How to answer a doubt
 
-1. Extract 2-3 keywords from the student's question.
-2. Search the transcript index:
+1. Pull {kw[0]} keywords ({kw[1]}) from the student's question.
+2. Query the transcript index:
    ```bash
    curl -s "{base_url}/q9/search?q=<keywords>&limit=5"
    ```
-   This returns JSON with matches: each has `video_id`, `timestamp_seconds`, `title`, and `snippet`.
-3. Format your answer as JSON:
+   The response is JSON; each match has `video_id`, `timestamp_seconds`, `title`, and `snippet`.
+3. Reply as JSON in exactly this shape:
    ```json
    {{
      "question": "<the student's doubt>",
@@ -1217,14 +1253,10 @@ where a topic is discussed.
      ]
    }}
    ```
-4. Include up to 5 links, best match first.
-5. Only include links where the snippet clearly relates to the question.
+4. Include up to 5 links.
 
 ## Important rules
-- Always use the search endpoint above. Do NOT make up video IDs or timestamps.
-- Return valid JSON only. No extra text outside the JSON.
-- If no matches are found, return an empty links array.
-- The `t=` parameter is in seconds.
+{rules_md}
 """
 
 
