@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "4.3.1";
+  const VERSION = "4.4.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -1287,7 +1287,8 @@
               <li>Watch each card turn <span style="color:#34d399">green ✓</span> (Q2 pauses ~15 s for image OCR)</li>
               <li>On the exam page, click each question's <b>Check</b>, then <b>Save</b></li>
             </ol>
-            <b>Tips:</b> run single questions with the cards above Solve All. Q1/Q2 have limited checks/24h. Q10 trains a model locally with <code>uv run tiniest-brain-starter.py &lt;chars&gt;</code>.
+            <b>Tips:</b> run single questions with the cards above Solve All. Q1/Q2 have limited checks/24h.
+            <b>Q10:</b> train on a free GPU (Colab), then click <b>📂 Upload Q10 model.json</b> below — it checks the ≤260-byte budget and uploads it for you.
           </div>
         </details>
 
@@ -1299,6 +1300,7 @@
           <button class="ga8-act save" id="ga8-saveall" title="Click every Save button on the exam page">💾 Save All</button>
           <button class="ga8-act check" id="ga8-checkall" title="Click every Check button — uses limited grader checks">✓ Check All</button>
           <button class="ga8-act wide" id="ga8-copy" title="Copy all filled answers to clipboard as a backup">📋 Copy All Answers</button>
+          <button class="ga8-act wide" id="ga8-q10upload" title="Validate your trained model.json and upload it to Q10">📂 Upload Q10 model.json</button>
         </div>
 
         <details class="ga8-logwrap">
@@ -1437,6 +1439,58 @@
         setTimeout(() => { copyBtn.textContent = o; }, 2500);
         L(`Copied ${fields.length} answer field(s) to clipboard`, "success");
       } catch (e) { L(`Copy failed: ${e.message}`, "error"); }
+    });
+
+    // 📂 Upload + validate the trained Q10 model.json into the exam file input.
+    const q10Btn = panel.querySelector("#ga8-q10upload");
+    q10Btn.addEventListener("click", () => {
+      const L = window._ga8Log || log;
+      const picker = document.createElement("input");
+      picker.type = "file";
+      picker.accept = ".json,application/json";
+      picker.style.display = "none";
+      document.body.appendChild(picker);
+      picker.addEventListener("change", async () => {
+        const file = picker.files && picker.files[0];
+        picker.remove();
+        if (!file) return;
+        try {
+          const text = await file.text();
+          let model;
+          try { model = JSON.parse(text); } catch (e) { throw new Error("not valid JSON"); }
+          // Structure check.
+          if (!model || !Array.isArray(model.layers) || !model.tensors || typeof model.tensors !== "object")
+            throw new Error("missing layers[]/tensors{} — is this a trained model.json?");
+          // Byte budget, exactly as the grader counts it: per tensor ceil(count*bits/8)+4.
+          let bytes = 0, nt = 0;
+          for (const t of Object.values(model.tensors)) {
+            const count = Array.isArray(t.data) ? t.data.length : 0;
+            const bits = Number(t.bits) || 0;
+            if (!count || !bits) throw new Error("a tensor is missing data[]/bits");
+            bytes += Math.ceil((count * bits) / 8) + 4;
+            nt++;
+          }
+          L(`Q10: model.json parsed — ${nt} tensors, ${model.layers.length} layers, ${bytes} bytes`, "info");
+          if (bytes > 260) { L(`Q10: ✗ ${bytes} bytes > 260 limit — retrain smaller; NOT uploaded`, "error"); return; }
+          // Locate the exam's Q10 file input.
+          const fileInput = document.getElementById("q-tiniest-brain-server-file") ||
+            [...document.querySelectorAll('input[type="file"]')].find((el) => /tiniest|brain|q10/i.test(el.id || el.name || ""));
+          if (!fileInput) throw new Error("Q10 file input not found on page (open Q10 first)");
+          // Push the File into the input via DataTransfer and fire change.
+          const dt = new DataTransfer();
+          dt.items.add(new File([text], file.name || "model.json", { type: "application/json" }));
+          fileInput.files = dt.files;
+          fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+          fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+          L(`Q10: ✓ ${bytes}/260 bytes, uploaded "${file.name}" → #${fileInput.id}. Now click Check, then Save.`, "success");
+          setCard("q10", "done", `model ${bytes}/260 B · uploaded ✓`);
+          const o = q10Btn.textContent; q10Btn.textContent = `✓ ${bytes}/260 B uploaded`;
+          setTimeout(() => { q10Btn.textContent = o; }, 3500);
+        } catch (e) {
+          L(`Q10 upload failed: ${e.message}`, "error");
+        }
+      });
+      picker.click();
     });
 
     // – Minimize / expand
