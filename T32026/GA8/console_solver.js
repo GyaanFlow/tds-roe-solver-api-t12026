@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "4.4.0";
+  const VERSION = "4.4.1";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -1470,6 +1470,8 @@
             bytes += Math.ceil((count * bits) / 8) + 4;
             nt++;
           }
+          if (!nt) throw new Error("no tensors in model — not a trained model.json");
+          if (!model.layers.length) throw new Error("no layers in model — not a trained model.json");
           L(`Q10: model.json parsed — ${nt} tensors, ${model.layers.length} layers, ${bytes} bytes`, "info");
           if (bytes > 260) { L(`Q10: ✗ ${bytes} bytes > 260 limit — retrain smaller; NOT uploaded`, "error"); return; }
           // Locate the exam's Q10 file input.
