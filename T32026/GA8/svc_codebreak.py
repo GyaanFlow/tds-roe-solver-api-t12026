@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from T32026.GA8.svc_common import attest_response
+from T32026.GA8.svc_common import attest_response, extract_embedded_key
 
 router = APIRouter()
 
@@ -98,7 +98,7 @@ async def guess(request: Request, email: str | None = None):
 @router.get("/attest")
 async def attest(request: Request, nonce: str | None = None, email: str | None = None):
     student = _email(request, email)
-    result = attest_response(student, nonce, "q8")
+    result = attest_response(student, nonce, "q8", key=extract_embedded_key(request))
     if isinstance(result, tuple):
         return JSONResponse(status_code=result[1], content=result[0])
     return result

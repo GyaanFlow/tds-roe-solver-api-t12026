@@ -372,9 +372,12 @@ async def q9_index(request: Request, email: str | None = None):
 # These are the actual endpoints the grader calls for Q6/Q7/Q8.
 # Mounted under /{email}/svc/q6, /{email}/svc/q7, /{email}/svc/q8
 # and also /svc/q6, /svc/q7, /svc/q8 (using tenant_email from middleware).
-for prefix in ["/{email}/svc/q6", "/svc/q6"]:
+# The "/k/{attest_key}" variants let the submitted URL carry the attest key, so
+# /attest is stateless and survives any container restart/redeploy (no reliance
+# on the in-memory key store). The plain variants remain for backward compat.
+for prefix in ["/{email}/svc/q6/k/{attest_key}", "/svc/q6/k/{attest_key}", "/{email}/svc/q6", "/svc/q6"]:
     router.include_router(ledger_router, prefix=prefix, tags=["Q6 Ledger Service"])
-for prefix in ["/{email}/svc/q7", "/svc/q7"]:
+for prefix in ["/{email}/svc/q7/k/{attest_key}", "/svc/q7/k/{attest_key}", "/{email}/svc/q7", "/svc/q7"]:
     router.include_router(merkle_router, prefix=prefix, tags=["Q7 Merkle Service"])
-for prefix in ["/{email}/svc/q8", "/svc/q8"]:
+for prefix in ["/{email}/svc/q8/k/{attest_key}", "/svc/q8/k/{attest_key}", "/{email}/svc/q8", "/svc/q8"]:
     router.include_router(codebreak_router, prefix=prefix, tags=["Q8 Codebreaker Service"])

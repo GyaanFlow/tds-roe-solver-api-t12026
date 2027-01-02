@@ -7,7 +7,7 @@
   "use strict";
 
   const API_BASE = "https://23f1000805-tds-roe-solver-api-t12026.hf.space/t3ga8";
-  const VERSION = "4.4.1";
+  const VERSION = "4.5.0";
 
   // ─── Helpers ───
   const $ = (sel) => document.querySelector(sel);
@@ -915,11 +915,18 @@
 
     const base = API_BASE;
     const email = encodeURIComponent(user.email);
-    setAnswer("q-durable-resume-server", `${base}/${email}/svc/q6`);
-    setAnswer("q-merkle-vault-server", `${base}/${email}/svc/q7`);
-    setAnswer("q-codebreaker-server", `${base}/${email}/svc/q8`);
+    // Embed the attest key in the submitted URL when known, so attestation is
+    // STATELESS and survives any server restart/redeploy (it no longer depends
+    // on the in-memory key store). Falls back to the plain URL if a key is
+    // missing (the /config registration above still covers that case).
+    const svcUrl = (svc, key) =>
+      key ? `${base}/${email}/svc/${svc}/k/${encodeURIComponent(key)}` : `${base}/${email}/svc/${svc}`;
+    setAnswer("q-durable-resume-server", svcUrl("q6", _cache.attest_key_q6));
+    setAnswer("q-merkle-vault-server", svcUrl("q7", _cache.attest_key_q7));
+    setAnswer("q-codebreaker-server", svcUrl("q8", _cache.attest_key_q8));
 
-    log("Q6/Q7/Q8 service URLs set!", "success");
+    const embedded = ["q6", "q7", "q8"].filter((s) => _cache[`attest_key_${s}`]).length;
+    log(`Q6/Q7/Q8 URLs set (${embedded}/3 with embedded key → restart-proof)`, "success");
   }
 
   // ─── Q9: Skill Quest — set SKILL.md URL ───
